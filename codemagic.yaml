@@ -1,7 +1,7 @@
 workflows:
   android-debug-apk:
     name: Build Kobir Studio Debug APK
-    instance_type: linux_x2
+    instance_type: mac_mini_m2
     max_build_duration: 60
 
     environment:
@@ -23,7 +23,7 @@ workflows:
     scripts:
       - name: Verify Android SDK and accept licenses
         script: |
-          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/share/android-sdk}}"
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}"
           export ANDROID_SDK_ROOT="$SDK_DIR"
           export ANDROID_HOME="$SDK_DIR"
           export PATH="$SDK_DIR/cmdline-tools/latest/bin:$SDK_DIR/platform-tools:$PATH"
@@ -37,7 +37,7 @@ workflows:
         script: |
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
+              (base64 -d debug.keystore.base64 > debug.keystore 2>/dev/null || base64 -D -i debug.keystore.base64 -o debug.keystore)
             else
               keytool -genkeypair -v \
                 -keystore debug.keystore \
