@@ -13,6 +13,8 @@ jobs:
   build-apk:
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout source
@@ -51,10 +53,24 @@ jobs:
           else
             gradle :app:assembleDebug --no-daemon
           fi
+          cp app/build/outputs/apk/debug/app-debug.apk KobirStudio.apk
+          sha256sum KobirStudio.apk > SHA256SUMS.txt
 
       - name: Upload Kobir Studio APK
         uses: actions/upload-artifact@v4
         with:
           name: KobirStudio-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: KobirStudio.apk
           retention-days: 30
+
+      - name: Publish GitHub Release Asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-apk
+          name: Kobir Studio Latest APK
+          body: "Automated debug APK build with SHA-256 verification."
+          files: |
+            KobirStudio.apk
+            SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
