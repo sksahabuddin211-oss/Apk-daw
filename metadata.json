@@ -1,0 +1,6 @@
+{
+  "name": "Kobir Studio",
+  "description": "Silver matte professional vocal recording workstation with real analog VU meter, DSP presets, audio editor, and AI enhancement.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

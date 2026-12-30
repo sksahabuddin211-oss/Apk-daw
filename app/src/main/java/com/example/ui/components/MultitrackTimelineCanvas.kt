@@ -1,0 +1,956 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FileOpen
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.audio.DawClip
+import com.example.audio.DawMeterSnapshot
+import com.example.audio.DawToolMode
+import com.example.audio.DawTrack
+import com.example.ui.theme.BrushedSilverBright
+import com.example.ui.theme.BrushedSilverDim
+import com.example.ui.theme.CyanStudio
+import com.example.ui.theme.CyanStudioSoft
+import com.example.ui.theme.LedAmberWarn
+import com.example.ui.theme.LedGreenSafe
+import com.example.ui.theme.LedRecordRed
+import com.example.ui.theme.MetallicBorder
+import com.example.ui.theme.MetallicBorderSoft
+import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.StudioPanelDark
+import com.example.ui.theme.StudioRackWell
+import com.example.ui.theme.StudioVoid
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+private val TrackHeaderWidth = 114.dp
+private val TrackLaneHeight = 94.dp
+private val RulerHeight = 32.dp
+
+/**
+ * Authentic Audio Evolution Mobile Studio Multitrack Arranger:
+ * - Fixed left track header column (Name, Menu/Delete, VU bar, M / S / R / FX count badge, +Track button)
+ * - Synced vertically & horizontally scrollable multitrack timeline lanes
+ * - Empty session canvas with + ADD TRACK, IMPORT AUDIO, and LOAD WORKSPACE when 0 tracks exist
+ * - Real drag-to-move clips horizontally & drag-edge-trim handles directly on clips
+ * - Split-on-tap, Automation rubber-band overlay, Loop Cycle bar & crisp full-height playhead
+ */
+@Composable
+fun MultitrackTimelineCanvas(
+    tracks: List<DawTrack>,
+    selectedTrackId: Int?,
+    selectedClipId: Int?,
+    meters: DawMeterSnapshot,
+    totalDurationMs: Long,
+    positionMs: Long,
+    bpm: Float,
+    loopEnabled: Boolean,
+    loopStartMs: Long,
+    loopEndMs: Long,
+    zoomPxPerSec: Float,
+    toolMode: DawToolMode,
+    isPlaying: Boolean,
+    sampleRate: Int,
+    hasWorkspaceAudio: Boolean,
+    onSeekMs: (Long) -> Unit,
+    onSelectTrack: (Int) -> Unit,
+    onSelectClip: (trackId: Int, clipId: Int) -> Unit,
+    onToggleMute: (Int) -> Unit,
+    onToggleSolo: (Int) -> Unit,
+    onToggleArm: (Int) -> Unit,
+    onOpenTrackFx: (Int) -> Unit,
+    onOpenTrackMenu: (Int) -> Unit,
+    onAddTrack: () -> Unit,
+    onImportAudio: () -> Unit,
+    onLoadWorkspace: () -> Unit,
+    onMoveClip: (trackId: Int, clipId: Int, deltaMs: Long, finalCommit: Boolean) -> Unit,
+    onTrimClipLeft: (trackId: Int, clipId: Int, deltaMs: Long) -> Unit,
+    onTrimClipRight: (trackId: Int, clipId: Int, deltaMs: Long) -> Unit,
+    onSplitAtMs: (trackId: Int, timeMs: Long) -> Unit,
+    onCutClip: (trackId: Int, clipId: Int) -> Unit,
+    onCopyClip: (trackId: Int, clipId: Int) -> Unit,
+    onDuplicateClip: (trackId: Int, clipId: Int) -> Unit,
+    onToggleMuteClip: (trackId: Int, clipId: Int) -> Unit,
+    onDeleteClip: (trackId: Int, clipId: Int) -> Unit,
+    onAddAutomationPoint: (trackId: Int, timeMs: Long, gainDb: Float) -> Unit,
+    onZoomChange: (Float) -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val hScroll = rememberScrollState()
+    val vScroll = rememberScrollState()
+    val density = LocalDensity.current
+    val currentZoom by rememberUpdatedState(zoomPxPerSec)
+    val currentOnZoomChange by rememberUpdatedState(onZoomChange)
+
+    val pxPerSec = zoomPxPerSec.coerceIn(20f, 260f)
+    val pxPerMs = pxPerSec / 1000f
+    val timelineWidthPx = max(600f, totalDurationMs * pxPerMs)
+    val timelineWidthDp = with(density) { timelineWidthPx.toDp() }
+    val pxPerMsDp = with(density) { pxPerMs.toDp() }
+
+    // Smooth auto-follow playhead while playing
+    LaunchedEffect(positionMs, isPlaying, zoomPxPerSec) {
+        if (isPlaying) {
+            val targetX = (positionMs * pxPerMs - 220f).coerceIn(0f, max(0f, timelineWidthPx - 300f))
+            hScroll.scrollTo(targetX.toInt())
+        }
+    }
+
+    if (tracks.isEmpty()) {
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .background(Color(0xFF14171C))
+                .padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = "EMPTY DAW SESSION",
+                fontFamily = MonoFontFamily,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = BrushedSilverBright,
+                letterSpacing = 1.4.sp
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "No tracks yet. Add a track to record or import audio files.",
+                fontFamily = MonoFontFamily,
+                fontSize = 10.5.sp,
+                color = BrushedSilverDim
+            )
+            Spacer(Modifier.height(18.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                EmptyActionPill(Icons.Rounded.Add, "ADD TRACK", CyanStudio, onAddTrack)
+                EmptyActionPill(Icons.Outlined.FileOpen, "IMPORT", LedGreenSafe, onImportAudio)
+            }
+            if (hasWorkspaceAudio) {
+                Spacer(Modifier.height(10.dp))
+                EmptyActionPill(Icons.Rounded.LibraryMusic, "LOAD RECORDING / BEAT", LedAmberWarn, onLoadWorkspace)
+            }
+        }
+        return
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color(0xFF14171C))
+    ) {
+        // --- LEFT FIXED TRACK HEADER COLUMN ---
+        Column(
+            modifier = Modifier
+                .width(TrackHeaderWidth)
+                .fillMaxHeight()
+                .background(Color(0xFF23262B))
+                .border(1.dp, MetallicBorderSoft)
+        ) {
+            // Top Corner Header Cell (aligns with timeline ruler)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(RulerHeight)
+                    .background(Color(0xFF2C2F36))
+                    .border(0.8.dp, MetallicBorder),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "${tracks.size} TRACK${if (tracks.size == 1) "" else "S"}",
+                    fontFamily = MonoFontFamily,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = BrushedSilverDim,
+                    letterSpacing = 0.8.sp
+                )
+            }
+
+            // Vertically scrollable Track Headers (synced with track lanes)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(vScroll)
+            ) {
+                tracks.forEach { t ->
+                    TrackHeaderStrip(
+                        track = t,
+                        selected = t.id == selectedTrackId,
+                        vuDb = meters.trackVuDb[t.id] ?: -60f,
+                        onSelect = { onSelectTrack(t.id) },
+                        onMute = { onToggleMute(t.id) },
+                        onSolo = { onToggleSolo(t.id) },
+                        onArm = { onToggleArm(t.id) },
+                        onFx = { onOpenTrackFx(t.id) },
+                        onMenu = { onOpenTrackMenu(t.id) }
+                    )
+                }
+
+                // + TRACK Button (Audio Evolution Mobile iconic bottom slot)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .background(StudioPanelDark)
+                        .border(0.8.dp, MetallicBorderSoft)
+                        .clickable(onClick = onAddTrack)
+                        .testTag("aem_add_track_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = "Add Track", tint = CyanStudio, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "TRACK",
+                        fontFamily = MonoFontFamily,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = CyanStudio
+                    )
+                }
+            }
+        }
+
+        // --- RIGHT SCROLLABLE MULTITRACK TIMELINE (supports 2-finger pinch-to-zoom!) ---
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        do {
+                            val event = awaitPointerEvent()
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount >= 2) {
+                                val zoomFactor = event.calculateZoom()
+                                if (zoomFactor != 1f && zoomFactor.isFinite()) {
+                                    val next = (currentZoom * zoomFactor).coerceIn(20f, 260f)
+                                    currentOnZoomChange(next)
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
+                    }
+                }
+                .horizontalScroll(hScroll)
+        ) {
+            Column(modifier = Modifier.width(timelineWidthDp)) {
+                // 1. Bars & Time Ruler + Yellow Loop Cycle Bar
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(RulerHeight)
+                        .background(Color(0xFF282B31))
+                        .pointerInput(pxPerMs) {
+                            detectTapGestures { offset ->
+                                val ms = (offset.x / pxPerMs).toLong().coerceAtLeast(0L)
+                                onSeekMs(ms)
+                            }
+                        }
+                        .pointerInput(pxPerMs) {
+                            detectHorizontalDragGestures { change, _ ->
+                                change.consume()
+                                val ms = (change.position.x / pxPerMs).toLong().coerceAtLeast(0L)
+                                onSeekMs(ms)
+                            }
+                        }
+                ) {
+                    val w = size.width
+                    val h = size.height
+
+                    // Yellow Loop Cycle Bar
+                    val lsX = loopStartMs * pxPerMs
+                    val leX = loopEndMs * pxPerMs
+                    drawRect(
+                        color = if (loopEnabled) LedAmberWarn.copy(alpha = 0.85f) else LedAmberWarn.copy(alpha = 0.2f),
+                        topLeft = Offset(lsX, 0f),
+                        size = Size(max(6f, leX - lsX), 10.dp.toPx())
+                    )
+
+                    val paint = android.graphics.Paint().apply {
+                        color = android.graphics.Color.rgb(205, 212, 222)
+                        textSize = 9.sp.toPx()
+                        isAntiAlias = true
+                        typeface = android.graphics.Typeface.MONOSPACE
+                    }
+                    val beatMs = 60000f / bpm.coerceIn(50f, 220f)
+                    val barMs = beatMs * 4f
+                    var tMs = 0f
+                    var barNum = 1
+                    while (tMs <= totalDurationMs) {
+                        val x = tMs * pxPerMs
+                        drawLine(Color(0xFF6B707C), Offset(x, 12.dp.toPx()), Offset(x, h), strokeWidth = 1.2f)
+                        drawContext.canvas.nativeCanvas.drawText("$barNum", x + 4f, h - 5.dp.toPx(), paint)
+                        // Sub-beat lines
+                        if (pxPerSec >= 40f) {
+                            for (b in 1..3) {
+                                val bx = (tMs + b * beatMs) * pxPerMs
+                                if (bx < w) {
+                                    drawLine(Color(0xFF434852), Offset(bx, 21.dp.toPx()), Offset(bx, h), strokeWidth = 0.8f)
+                                }
+                            }
+                        }
+                        tMs += barMs
+                        barNum++
+                    }
+                    drawLine(MetallicBorder, Offset(0f, h - 1f), Offset(w, h - 1f), strokeWidth = 1f)
+                }
+
+                // 2. Parallel Stacked Track Lanes (synced vertical scroll)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(vScroll)
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        tracks.forEach { t ->
+                            TrackLaneView(
+                                track = t,
+                                selectedTrack = t.id == selectedTrackId,
+                                selectedClipId = selectedClipId,
+                                pxPerMs = pxPerMs,
+                                scrollXPx = hScroll.value,
+                                bpm = bpm,
+                                totalDurationMs = totalDurationMs,
+                                toolMode = toolMode,
+                                sampleRate = sampleRate,
+                                onTapSeek = { ms -> onSeekMs(ms) },
+                                onSelectClip = { cId -> onSelectClip(t.id, cId) },
+                                onMoveClip = { cId, deltaMs, done -> onMoveClip(t.id, cId, deltaMs, done) },
+                                onTrimLeft = { cId, deltaMs -> onTrimClipLeft(t.id, cId, deltaMs) },
+                                onTrimRight = { cId, deltaMs -> onTrimClipRight(t.id, cId, deltaMs) },
+                                onSplitAt = { ms -> onSplitAtMs(t.id, ms) },
+                                onCutClip = { cId -> onCutClip(t.id, cId) },
+                                onCopyClip = { cId -> onCopyClip(t.id, cId) },
+                                onDuplicateClip = { cId -> onDuplicateClip(t.id, cId) },
+                                onToggleMuteClip = { cId -> onToggleMuteClip(t.id, cId) },
+                                onDeleteClip = { cId -> onDeleteClip(t.id, cId) },
+                                onAddAuto = { ms, db -> onAddAutomationPoint(t.id, ms, db) }
+                            )
+                        }
+                        Spacer(Modifier.height(46.dp))
+                    }
+                }
+            }
+
+            // Full-Height Crisp Playhead Line slicing across ruler + all tracks!
+            val playheadX = (positionMs * pxPerMs).roundToInt()
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(playheadX, 0) }
+                    .width(2.dp)
+                    .fillMaxHeight()
+                    .background(Color.White)
+            )
+            // Triangle scrub cap
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset((playheadX - with(density) { 5.dp.toPx() }).roundToInt(), with(density) { 10.dp.toPx() }.roundToInt()) }
+                    .size(12.dp)
+                    .clip(RoundedCornerShape(bottomStart = 6.dp, bottomEnd = 6.dp))
+                    .background(Color.White)
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyActionPill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(accent.copy(alpha = 0.2f))
+            .border(1.dp, accent.copy(alpha = 0.75f), RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Icon(icon, contentDescription = label, tint = accent, modifier = Modifier.size(16.dp))
+        Text(
+            text = label,
+            fontFamily = MonoFontFamily,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = accent
+        )
+    }
+}
+
+@Composable
+private fun TrackHeaderStrip(
+    track: DawTrack,
+    selected: Boolean,
+    vuDb: Float,
+    onSelect: () -> Unit,
+    onMute: () -> Unit,
+    onSolo: () -> Unit,
+    onArm: () -> Unit,
+    onFx: () -> Unit,
+    onMenu: () -> Unit
+) {
+    val accent = regionColor(track.colorIndex)
+    val vuNorm = ((vuDb + 48f) / 48f).coerceIn(0f, 1f)
+    val fxCount = track.activePluginCount
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(TrackLaneHeight)
+            .background(if (selected) Color(0xFF32363E) else Color(0xFF25282E))
+            .border(0.8.dp, if (selected) accent.copy(alpha = 0.7f) else MetallicBorderSoft)
+            .clickable(onClick = onSelect)
+    ) {
+        // Track Color Bar
+        Box(
+            modifier = Modifier
+                .width(5.dp)
+                .fillMaxHeight()
+                .background(accent)
+        )
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .padding(horizontal = 5.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = track.name,
+                    fontFamily = MonoFontFamily,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = BrushedSilverBright,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Track Options",
+                    tint = BrushedSilverDim,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(onClick = onMenu)
+                        .padding(2.dp)
+                        .testTag("track_menu_${track.id}")
+                )
+            }
+
+            // Live track M / S / R / FX LED pills
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                MiniLedBtn("M", track.muted, LedAmberWarn, Modifier.weight(1f), onMute)
+                MiniLedBtn("S", track.solo, LedGreenSafe, Modifier.weight(1f), onSolo)
+                MiniLedBtn("R", track.recordArmed, LedRecordRed, Modifier.weight(1f), onArm)
+                MiniLedBtn(
+                    text = if (fxCount > 0) "F$fxCount" else "FX",
+                    active = fxCount > 0,
+                    color = CyanStudio,
+                    modifier = Modifier.weight(1.15f),
+                    onClick = onFx
+                )
+            }
+
+            // Gain readout + mini bar meter
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "${if (track.gainDb > 0) "+" else ""}${track.gainDb.roundToInt()}dB",
+                    fontFamily = MonoFontFamily,
+                    fontSize = 8.sp,
+                    color = BrushedSilverDim
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(StudioRackWell)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(vuNorm)
+                            .background(if (vuDb > -1f) LedRecordRed else LedGreenSafe)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniLedBtn(
+    text: String,
+    active: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .height(22.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(if (active) color else StudioRackWell)
+            .border(0.8.dp, if (active) Color.White.copy(alpha = 0.6f) else MetallicBorderSoft, RoundedCornerShape(4.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            fontFamily = MonoFontFamily,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (active) Color(0xFF141619) else BrushedSilverDim
+        )
+    }
+}
+
+@Composable
+private fun TrackLaneView(
+    track: DawTrack,
+    selectedTrack: Boolean,
+    selectedClipId: Int?,
+    pxPerMs: Float,
+    scrollXPx: Int,
+    bpm: Float,
+    totalDurationMs: Long,
+    toolMode: DawToolMode,
+    sampleRate: Int,
+    onTapSeek: (Long) -> Unit,
+    onSelectClip: (Int) -> Unit,
+    onMoveClip: (clipId: Int, deltaMs: Long, finalCommit: Boolean) -> Unit,
+    onTrimLeft: (clipId: Int, deltaMs: Long) -> Unit,
+    onTrimRight: (clipId: Int, deltaMs: Long) -> Unit,
+    onSplitAt: (Long) -> Unit,
+    onCutClip: (Int) -> Unit,
+    onCopyClip: (Int) -> Unit,
+    onDuplicateClip: (Int) -> Unit,
+    onToggleMuteClip: (Int) -> Unit,
+    onDeleteClip: (Int) -> Unit,
+    onAddAuto: (timeMs: Long, gainDb: Float) -> Unit
+) {
+    val laneBg = if (selectedTrack) Color(0xFF1C2026) else Color(0xFF16191E)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(TrackLaneHeight)
+            .background(laneBg)
+            .border(0.6.dp, MetallicBorderSoft)
+            .pointerInput(toolMode, pxPerMs, track.id) {
+                detectTapGestures { offset ->
+                    val ms = (offset.x / pxPerMs).toLong().coerceAtLeast(0L)
+                    when (toolMode) {
+                        DawToolMode.SPLIT -> onSplitAt(ms)
+                        DawToolMode.AUTO -> {
+                            val gainDb = (6f - (offset.y / size.height.coerceAtLeast(1)) * 30f).coerceIn(-24f, 6f)
+                            onAddAuto(ms, gainDb)
+                        }
+                        else -> onTapSeek(ms)
+                    }
+                }
+            }
+    ) {
+        // Subtle vertical bar gridlines
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val barMs = (60000f / bpm.coerceIn(50f, 220f)) * 4f
+            var t = 0f
+            while (t <= totalDurationMs) {
+                val x = t * pxPerMs
+                drawLine(Color(0xFF252932), Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
+                t += barMs
+            }
+        }
+
+        // Render every positioned audio clip on this lane
+        track.clips.forEach { clip ->
+            DraggableDawClipView(
+                clip = clip,
+                selected = clip.id == selectedClipId,
+                pxPerMs = pxPerMs,
+                scrollXPx = scrollXPx,
+                toolMode = toolMode,
+                onSelect = { onSelectClip(clip.id) },
+                onMove = { dMs, commit -> onMoveClip(clip.id, dMs, commit) },
+                onTrimLeft = { dMs -> onTrimLeft(clip.id, dMs) },
+                onTrimRight = { dMs -> onTrimRight(clip.id, dMs) },
+                onSplitAtOffset = { localMs -> onSplitAt(clip.startMs + localMs) },
+                onCut = { onCutClip(clip.id) },
+                onCopy = { onCopyClip(clip.id) },
+                onDuplicate = { onDuplicateClip(clip.id) },
+                onToggleMute = { onToggleMuteClip(clip.id) },
+                onDelete = { onDeleteClip(clip.id) }
+            )
+        }
+
+        // Yellow Volume Automation Overlay Curve
+        if (track.automationPoints.isNotEmpty() || toolMode == DawToolMode.AUTO) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val pts = track.automationPoints.sortedBy { it.frame }
+                if (pts.isNotEmpty()) {
+                    val path = Path()
+                    pts.forEachIndexed { idx, p ->
+                        val ms = (p.frame * 1000f) / sampleRate.coerceAtLeast(1)
+                        val x = ms * pxPerMs
+                        val y = ((6f - p.gainDb.coerceIn(-24f, 6f)) / 30f) * size.height
+                        if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    }
+                    drawPath(path, LedAmberWarn, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
+                    pts.forEach { p ->
+                        val ms = (p.frame * 1000f) / sampleRate.coerceAtLeast(1)
+                        val x = ms * pxPerMs
+                        val y = ((6f - p.gainDb.coerceIn(-24f, 6f)) / 30f) * size.height
+                        drawCircle(Color(0xFF14171C), 5.dp.toPx(), Offset(x, y))
+                        drawCircle(LedAmberWarn, 3.5.dp.toPx(), Offset(x, y))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DraggableDawClipView(
+    clip: DawClip,
+    selected: Boolean,
+    pxPerMs: Float,
+    scrollXPx: Int,
+    toolMode: DawToolMode,
+    onSelect: () -> Unit,
+    onMove: (deltaMs: Long, finalCommit: Boolean) -> Unit,
+    onTrimLeft: (deltaMs: Long) -> Unit,
+    onTrimRight: (deltaMs: Long) -> Unit,
+    onSplitAtOffset: (Long) -> Unit,
+    onCut: () -> Unit,
+    onCopy: () -> Unit,
+    onDuplicate: () -> Unit,
+    onToggleMute: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val density = LocalDensity.current
+    val baseColor = regionColor(clip.colorIndex)
+    val startXPx = (clip.startMs * pxPerMs).roundToInt()
+    val widthPx = max(with(density) { 26.dp.toPx() }, clip.activeDurationMs * pxPerMs)
+    val widthDp = with(density) { widthPx.toDp() }
+    val currentPxPerMs by rememberUpdatedState(pxPerMs)
+    val currentOnMove by rememberUpdatedState(onMove)
+    val currentOnTrimL by rememberUpdatedState(onTrimLeft)
+    val currentOnTrimR by rememberUpdatedState(onTrimRight)
+    var contextMenuOpen by remember { mutableStateOf(false) }
+    var lastTapLocalMs by remember { mutableStateOf(0L) }
+
+    // Keep clip name stuck cleanly near the visible left edge when scrolled far into a long clip!
+    val stickyPadPx = (scrollXPx - startXPx).coerceIn(0, max(0, (widthPx - with(density) { 80.dp.toPx() }).toInt()))
+
+    Box(
+        modifier = Modifier
+            .offset { IntOffset(startXPx, with(density) { 4.dp.toPx() }.roundToInt()) }
+            .width(widthDp)
+            .height(TrackLaneHeight - 8.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(
+                if (clip.muted) Color(0xFF2F3238).copy(alpha = 0.72f)
+                else baseColor.copy(alpha = if (selected) 0.32f else 0.22f)
+            )
+            .border(
+                width = if (selected) 1.8.dp else 1.dp,
+                color = if (selected) Color.White else baseColor.copy(alpha = 0.85f),
+                shape = RoundedCornerShape(6.dp)
+            )
+            .pointerInput(clip.id, toolMode) {
+                detectTapGestures(
+                    onTap = { offset ->
+                        onSelect()
+                        if (toolMode == DawToolMode.SPLIT) {
+                            onSplitAtOffset((offset.x / currentPxPerMs).toLong())
+                        }
+                    },
+                    onDoubleTap = { offset ->
+                        onSelect()
+                        onSplitAtOffset((offset.x / currentPxPerMs).toLong())
+                    },
+                    onLongPress = { offset ->
+                        onSelect()
+                        lastTapLocalMs = (offset.x / currentPxPerMs).toLong()
+                        contextMenuOpen = true
+                    }
+                )
+            }
+            .then(
+                if (toolMode == DawToolMode.MOVE) {
+                    Modifier.pointerInput(clip.id) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { onSelect() },
+                            onDragEnd = { currentOnMove(0L, true) },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                val dMs = (dragAmount / currentPxPerMs).toLong()
+                                if (dMs != 0L) currentOnMove(dMs, false)
+                            }
+                        )
+                    }
+                } else Modifier
+            )
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Clip Title Header Strip (sticky label keeps clip name visible during scroll!)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(18.dp)
+                    .background(if (clip.muted) Color(0xFF4A4E58) else baseColor.copy(alpha = 0.92f))
+                    .padding(horizontal = 5.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text(
+                    text = if (clip.muted) "${clip.name} [M]" else clip.name,
+                    fontFamily = MonoFontFamily,
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.offset { IntOffset(stickyPadPx, 0) }
+                )
+            }
+
+            // PC-Level Smooth Continuous Anti-Aliased Waveform (Peak Envelope + Inner RMS Core)
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val cy = h / 2f
+                val totalDur = clip.wav.durationMs.coerceAtLeast(1L).toFloat()
+                val startFrac = (clip.trimInMs / totalDur).coerceIn(0f, 1f)
+                val endFrac = (clip.trimOutMs / totalDur).coerceIn(startFrac, 1f)
+                val pCount = clip.peaks.size
+
+                // Crisp Logic Pro zero-crossing center hairline
+                drawLine(
+                    color = Color.White.copy(alpha = 0.22f),
+                    start = Offset(0f, cy),
+                    end = Offset(w, cy),
+                    strokeWidth = 0.9f
+                )
+
+                if (pCount > 0 && w > 2f) {
+                    val i0 = (startFrac * pCount).toInt().coerceIn(0, pCount - 1)
+                    val i1 = (endFrac * pCount).toInt().coerceIn(i0 + 1, pCount)
+                    val sliceCount = max(1, i1 - i0)
+                    val pts = (w / 2.0f).toInt().coerceIn(24, 520)
+                    val step = w / (pts - 1)
+
+                    val rawAmp = FloatArray(pts)
+                    for (b in 0 until pts) {
+                        val sIdx = i0 + (b.toLong() * sliceCount / pts).toInt()
+                        val eIdx = (i0 + ((b + 1).toLong() * sliceCount / pts).toInt()).coerceIn(sIdx + 1, i1)
+                        var pk = 0f
+                        for (k in sIdx until eIdx) {
+                            val v = clip.peaks[k]
+                            if (v > pk) pk = v
+                        }
+                        rawAmp[b] = pk
+                    }
+                    // Gentle 3-tap smoothing kernel eliminates jagged stair-steps for buttery Logic Pro wave curves
+                    val smoothAmp = FloatArray(pts)
+                    for (b in 0 until pts) {
+                        val p = rawAmp[(b - 1).coerceAtLeast(0)]
+                        val c = rawAmp[b]
+                        val nx = rawAmp[(b + 1).coerceAtMost(pts - 1)]
+                        val valS = (p * 0.22f + c * 0.56f + nx * 0.22f)
+                        smoothAmp[b] = max(0.8f, valS * h * 0.45f)
+                    }
+
+                    val outerPath = Path().apply {
+                        moveTo(0f, cy - smoothAmp[0])
+                        for (b in 1 until pts) lineTo(b * step, cy - smoothAmp[b])
+                        for (b in pts - 1 downTo 0) lineTo(b * step, cy + smoothAmp[b])
+                        close()
+                    }
+                    val rmsPath = Path().apply {
+                        moveTo(0f, cy - smoothAmp[0] * 0.55f)
+                        for (b in 1 until pts) lineTo(b * step, cy - smoothAmp[b] * 0.55f)
+                        for (b in pts - 1 downTo 0) lineTo(b * step, cy + smoothAmp[b] * 0.55f)
+                        close()
+                    }
+
+                    val waveAlpha = if (clip.muted) 0.24f else 0.72f
+                    val coreAlpha = if (clip.muted) 0.30f else 0.92f
+                    drawPath(outerPath, color = Color.White.copy(alpha = waveAlpha))
+                    drawPath(rmsPath, color = Color.White.copy(alpha = coreAlpha))
+
+                    // Crisp anti-aliased top/bottom envelope contour stroke
+                    val topLine = Path().apply {
+                        moveTo(0f, cy - smoothAmp[0])
+                        for (b in 1 until pts) lineTo(b * step, cy - smoothAmp[b])
+                    }
+                    val botLine = Path().apply {
+                        moveTo(0f, cy + smoothAmp[0])
+                        for (b in 1 until pts) lineTo(b * step, cy + smoothAmp[b])
+                    }
+                    val edgeColor = Color.White.copy(alpha = if (clip.muted) 0.32f else 0.96f)
+                    drawPath(topLine, color = edgeColor, style = Stroke(width = 1.0f, cap = StrokeCap.Round))
+                    drawPath(botLine, color = edgeColor, style = Stroke(width = 1.0f, cap = StrokeCap.Round))
+                }
+                if (clip.fadeInMs > 0f) {
+                    val fx = (clip.fadeInMs * currentPxPerMs).coerceAtMost(w * 0.48f)
+                    val p = Path().apply { moveTo(0f, 0f); lineTo(fx, 0f); lineTo(0f, h); close() }
+                    drawPath(p, Color.Black.copy(alpha = 0.42f))
+                    drawLine(Color.White, Offset(0f, h), Offset(fx, 0f), 1.4f)
+                }
+                if (clip.fadeOutMs > 0f) {
+                    val fx = (clip.fadeOutMs * currentPxPerMs).coerceAtMost(w * 0.48f)
+                    val p = Path().apply { moveTo(w, 0f); lineTo(w - fx, 0f); lineTo(w, h); close() }
+                    drawPath(p, Color.Black.copy(alpha = 0.42f))
+                    drawLine(Color.White, Offset(w - fx, 0f), Offset(w, h), 1.4f)
+                }
+            }
+        }
+
+        // Direct Finger Edge-Trim Handles (wide 24dp grab target around crisp 8dp amber bar!)
+        if (selected || toolMode == DawToolMode.TRIM) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .width(24.dp)
+                    .fillMaxHeight()
+                    .pointerInput(clip.id) {
+                        detectHorizontalDragGestures { change, dragAmount ->
+                            change.consume()
+                            val dMs = (dragAmount / currentPxPerMs).toLong()
+                            if (dMs != 0L) currentOnTrimL(dMs)
+                        }
+                    },
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Box(modifier = Modifier.width(8.dp).fillMaxHeight().background(LedAmberWarn.copy(alpha = 0.9f)))
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(24.dp)
+                    .fillMaxHeight()
+                    .pointerInput(clip.id) {
+                        detectHorizontalDragGestures { change, dragAmount ->
+                            change.consume()
+                            val dMs = (dragAmount / currentPxPerMs).toLong()
+                            if (dMs != 0L) currentOnTrimR(dMs)
+                        }
+                    },
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                Box(modifier = Modifier.width(8.dp).fillMaxHeight().background(LedAmberWarn.copy(alpha = 0.9f)))
+            }
+        }
+
+        // Instant Direct-Touch Long-Press Clip Context Menu
+        DropdownMenu(
+            expanded = contextMenuOpen,
+            onDismissRequest = { contextMenuOpen = false },
+            containerColor = Color(0xFF23262D)
+        ) {
+            DropdownMenuItem(
+                text = { Text("Split Here", fontFamily = MonoFontFamily, fontSize = 12.sp, color = CyanStudioSoft) },
+                onClick = { contextMenuOpen = false; onSplitAtOffset(lastTapLocalMs) }
+            )
+            DropdownMenuItem(
+                text = { Text("Cut Clip", fontFamily = MonoFontFamily, fontSize = 12.sp, color = BrushedSilverBright) },
+                onClick = { contextMenuOpen = false; onCut() }
+            )
+            DropdownMenuItem(
+                text = { Text("Copy Clip", fontFamily = MonoFontFamily, fontSize = 12.sp, color = BrushedSilverBright) },
+                onClick = { contextMenuOpen = false; onCopy() }
+            )
+            DropdownMenuItem(
+                text = { Text("Duplicate", fontFamily = MonoFontFamily, fontSize = 12.sp, color = BrushedSilverBright) },
+                onClick = { contextMenuOpen = false; onDuplicate() }
+            )
+            DropdownMenuItem(
+                text = { Text(if (clip.muted) "Unmute Clip" else "Mute Clip", fontFamily = MonoFontFamily, fontSize = 12.sp, color = LedAmberWarn) },
+                onClick = { contextMenuOpen = false; onToggleMute() }
+            )
+            DropdownMenuItem(
+                text = { Text("Delete Clip", fontFamily = MonoFontFamily, fontSize = 12.sp, color = LedRecordRed) },
+                onClick = { contextMenuOpen = false; onDelete() }
+            )
+        }
+    }
+}

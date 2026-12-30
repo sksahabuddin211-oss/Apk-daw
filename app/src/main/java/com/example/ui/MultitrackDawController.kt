@@ -1,0 +1,1128 @@
+package com.example.ui
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.example.audio.AudioEditorEngine
+import com.example.audio.AudioFileDecoder
+import com.example.audio.AudioFormatConfig
+import com.example.audio.AudioRecorderEngine
+import com.example.audio.AutomationPoint
+import com.example.audio.BitDepth
+import com.example.audio.ChannelMode
+import com.example.audio.DawBottomPanel
+import com.example.audio.DawClip
+import com.example.audio.DawFxPlugin
+import com.example.audio.DawLatencyMode
+import com.example.audio.DawMasterFx
+import com.example.audio.DawPluginType
+import com.example.audio.DawScreenOverlay
+import com.example.audio.DawToolMode
+import com.example.audio.DawTrack
+import com.example.audio.DawTrackFx
+import com.example.audio.ExportFormat
+import com.example.audio.ExportManager
+import com.example.audio.ExportSettings
+import com.example.audio.MultitrackDawEngine
+import com.example.audio.WavCodec
+import com.example.audio.WavData
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.max
+
+/**
+ * Full Audio Evolution Mobile Studio style Multitrack Session Controller.
+ * Manages parallel audio tracks, drag-to-move/edge-trim non-destructive clips,
+ * live overdub recording straight onto any armed track, 9-plugin FX insert racks,
+ * Master Bus EQ/Comp/Reverb Return, automation curves, undo/redo, loop range,
+ * metronome click, and WAV/MP3 stereo bounce export.
+ */
+class MultitrackDawController(
+    private val appContext: Context,
+    private val scope: CoroutineScope,
+    private val recorder: AudioRecorderEngine,
+    private val onToast: (String) -> Unit,
+    private val onSaveMasterTake: (title: String, file: File, wav: WavData) -> Unit
+) {
+    val engine = MultitrackDawEngine(48000)
+
+    private val _tracks = MutableStateFlow<List<DawTrack>>(emptyList())
+    val tracks: StateFlow<List<DawTrack>> = _tracks.asStateFlow()
+
+    private val _selectedTrackId = MutableStateFlow<Int?>(null)
+    val selectedTrackId: StateFlow<Int?> = _selectedTrackId.asStateFlow()
+
+    private val _selectedClipId = MutableStateFlow<Int?>(null)
+    val selectedClipId: StateFlow<Int?> = _selectedClipId.asStateFlow()
+
+    private val _toolMode = MutableStateFlow(DawToolMode.MOVE)
+    val toolMode: StateFlow<DawToolMode> = _toolMode.asStateFlow()
+
+    private val _bottomPanel = MutableStateFlow(DawBottomPanel.NONE)
+    val bottomPanel: StateFlow<DawBottomPanel> = _bottomPanel.asStateFlow()
+
+    private val _activeOverlay = MutableStateFlow(DawScreenOverlay.TIMELINE)
+    val activeOverlay: StateFlow<DawScreenOverlay> = _activeOverlay.asStateFlow()
+
+    private val _focusedPluginId = MutableStateFlow<Int?>(null)
+    val focusedPluginId: StateFlow<Int?> = _focusedPluginId.asStateFlow()
+
+    private val _masterGainDb = MutableStateFlow(0f)
+    val masterGainDb: StateFlow<Float> = _masterGainDb.asStateFlow()
+
+    private val _masterFx = MutableStateFlow(DawMasterFx())
+    val masterFx: StateFlow<DawMasterFx> = _masterFx.asStateFlow()
+
+    private val _bpm = MutableStateFlow(120f)
+    val bpm: StateFlow<Float> = _bpm.asStateFlow()
+
+    private val _metronomeEnabled = MutableStateFlow(false)
+    val metronomeEnabled: StateFlow<Boolean> = _metronomeEnabled.asStateFlow()
+
+    private val _loopEnabled = MutableStateFlow(false)
+    val loopEnabled: StateFlow<Boolean> = _loopEnabled.asStateFlow()
+
+    private val _loopStartMs = MutableStateFlow(0L)
+    val loopStartMs: StateFlow<Long> = _loopStartMs.asStateFlow()
+
+    private val _loopEndMs = MutableStateFlow(8000L)
+    val loopEndMs: StateFlow<Long> = _loopEndMs.asStateFlow()
+
+    private val _zoomPxPerSec = MutableStateFlow(64f)
+    val zoomPxPerSec: StateFlow<Float> = _zoomPxPerSec.asStateFlow()
+
+    private val _snapEnabled = MutableStateFlow(true)
+    val snapEnabled: StateFlow<Boolean> = _snapEnabled.asStateFlow()
+
+    private val _isOverdubRecording = MutableStateFlow(false)
+    val isOverdubRecording: StateFlow<Boolean> = _isOverdubRecording.asStateFlow()
+
+    private val _isExporting = MutableStateFlow(false)
+    val isExporting: StateFlow<Boolean> = _isExporting.asStateFlow()
+
+    private val _isAutoMastering = MutableStateFlow(false)
+    val isAutoMastering: StateFlow<Boolean> = _isAutoMastering.asStateFlow()
+
+    private val _clipboard = MutableStateFlow<DawClip?>(null)
+    val clipboard: StateFlow<DawClip?> = _clipboard.asStateFlow()
+
+    private val _undoCount = MutableStateFlow(0)
+    val undoCount: StateFlow<Int> = _undoCount.asStateFlow()
+
+    private val _redoCount = MutableStateFlow(0)
+    val redoCount: StateFlow<Int> = _redoCount.asStateFlow()
+
+    private val _lastUsedPlugins = MutableStateFlow<List<DawPluginType>>(
+        listOf(DawPluginType.GATE, DawPluginType.EQ_4, DawPluginType.COMPRESSOR, DawPluginType.DE_ESSER, DawPluginType.REVERB)
+    )
+    val lastUsedPlugins: StateFlow<List<DawPluginType>> = _lastUsedPlugins.asStateFlow()
+
+    private val undoStack = ArrayDeque<List<DawTrack>>()
+    private val redoStack = ArrayDeque<List<DawTrack>>()
+    private var nextTrackId = 1
+    private var nextClipId = 1
+    private var nextPluginId = 1
+    private var hasSeededOnce = false
+    private var recordingTargetTrackId: Int? = null
+    private var recordingStartMs: Long = 0L
+    private val tapTimestamps = ArrayDeque<Long>()
+
+    /**
+     * Auto-populates session ONCE ONLY when real audio exists in the workspace.
+     * Never forces 2 empty phantom tracks when the workspace is empty or after user deletes tracks!
+     */
+    fun seedFromWorkspaceIfEmpty(vocalWav: WavData?, vocalTitle: String?, musicWav: WavData?, musicTitle: String?) {
+        if (hasSeededOnce || _tracks.value.isNotEmpty()) return
+        if (vocalWav == null && musicWav == null) return
+        hasSeededOnce = true
+        loadWorkspaceTracks(vocalWav, vocalTitle, musicWav, musicTitle, notify = false)
+    }
+
+    fun loadWorkspaceTracks(
+        vocalWav: WavData?,
+        vocalTitle: String?,
+        musicWav: WavData?,
+        musicTitle: String?,
+        notify: Boolean = true
+    ) {
+        if (vocalWav == null && musicWav == null) {
+            if (notify) onToast("No active vocal or music loaded yet")
+            return
+        }
+        val added = mutableListOf<DawTrack>()
+        var firstTrackId: Int? = null
+        var firstClipId: Int? = null
+        if (vocalWav != null) {
+            val tId = nextTrackId++
+            val cId = nextClipId++
+            val clip = DawClip(
+                id = cId,
+                name = vocalTitle ?: "Lead Vocal",
+                wav = vocalWav,
+                peaks = AudioEditorEngine.extractChannelPeaks(vocalWav, 0, 900),
+                colorIndex = 0
+            )
+            added.add(DawTrack(id = tId, name = "Vocal 1", colorIndex = 0, clips = listOf(clip)))
+            firstTrackId = tId
+            firstClipId = cId
+        }
+        if (musicWav != null) {
+            val tId = nextTrackId++
+            val cId = nextClipId++
+            val clip = DawClip(
+                id = cId,
+                name = musicTitle ?: "Music Beat",
+                wav = musicWav,
+                peaks = AudioEditorEngine.extractChannelPeaks(musicWav, 0, 900),
+                colorIndex = 1
+            )
+            added.add(DawTrack(id = tId, name = "Music", colorIndex = 1, gainDb = -3f, clips = listOf(clip)))
+            if (firstTrackId == null) {
+                firstTrackId = tId
+                firstClipId = cId
+            }
+        }
+        hasSeededOnce = true
+        commitTracks(_tracks.value + added, recordUndo = _tracks.value.isNotEmpty())
+        _selectedTrackId.value = firstTrackId
+        _selectedClipId.value = firstClipId
+        val endMs = _tracks.value.flatMap { it.clips }.maxOfOrNull { it.endMs } ?: 8000L
+        _loopEndMs.value = endMs.coerceAtLeast(4000L)
+        engine.setLoopRange(_loopStartMs.value, _loopEndMs.value, _loopEnabled.value)
+        if (notify) onToast("Loaded ${added.size} workspace track(s)")
+    }
+
+    fun resetEmptySession() {
+        engine.stop()
+        hasSeededOnce = true
+        commitTracks(emptyList(), recordUndo = _tracks.value.isNotEmpty())
+        _selectedTrackId.value = null
+        _selectedClipId.value = null
+        _loopStartMs.value = 0L
+        _loopEndMs.value = 8000L
+        engine.setLoopRange(0L, 8000L, _loopEnabled.value)
+        onToast("New empty DAW session")
+    }
+
+    fun replaceOrLoadVocalIntoFirstTrack(wav: WavData, title: String) {
+        val list = _tracks.value.toMutableList()
+        if (list.isEmpty()) {
+            seedFromWorkspaceIfEmpty(wav, title, null, null)
+            return
+        }
+        scope.launch {
+            val peaks = withContext(Dispatchers.Default) { AudioEditorEngine.extractChannelPeaks(wav, 0, 900) }
+            val cId = nextClipId++
+            val clip = DawClip(id = cId, name = title, wav = wav, peaks = peaks, colorIndex = list.first().colorIndex)
+            list[0] = list[0].copy(clips = listOf(clip))
+            _selectedTrackId.value = list[0].id
+            _selectedClipId.value = cId
+            commitTracks(list, recordUndo = false)
+        }
+    }
+
+    private fun pushUndo() {
+        undoStack.addLast(_tracks.value)
+        if (undoStack.size > 18) undoStack.removeFirst()
+        redoStack.clear()
+        _undoCount.value = undoStack.size
+        _redoCount.value = 0
+    }
+
+    private fun commitTracks(next: List<DawTrack>, recordUndo: Boolean = true) {
+        if (recordUndo) pushUndo()
+        _tracks.value = next
+        engine.updateTracks(next)
+    }
+
+    fun undo() {
+        if (undoStack.isEmpty()) return
+        redoStack.addLast(_tracks.value)
+        val prev = undoStack.removeLast()
+        _tracks.value = prev
+        engine.updateTracks(prev)
+        _undoCount.value = undoStack.size
+        _redoCount.value = redoStack.size
+    }
+
+    fun redo() {
+        if (redoStack.isEmpty()) return
+        undoStack.addLast(_tracks.value)
+        val next = redoStack.removeLast()
+        _tracks.value = next
+        engine.updateTracks(next)
+        _undoCount.value = undoStack.size
+        _redoCount.value = redoStack.size
+    }
+
+    fun setToolMode(mode: DawToolMode) { _toolMode.value = mode }
+
+    fun togglePanel(panel: DawBottomPanel) {
+        _bottomPanel.value = if (_bottomPanel.value == panel) DawBottomPanel.NONE else panel
+    }
+
+    fun setBottomPanel(panel: DawBottomPanel) { _bottomPanel.value = panel }
+
+    fun setMasterGainDb(db: Float) {
+        val safe = db.coerceIn(-24f, 6f)
+        _masterGainDb.value = safe
+        engine.setMasterGainDb(safe)
+    }
+
+    fun setMasterFx(transform: (DawMasterFx) -> DawMasterFx) {
+        val next = transform(_masterFx.value)
+        _masterFx.value = next
+        engine.setMasterFx(next)
+    }
+
+    fun setBpm(bpm: Float) {
+        val safe = bpm.coerceIn(50f, 220f)
+        _bpm.value = safe
+        engine.setBpm(safe)
+    }
+
+    fun tapTempo() {
+        val now = System.currentTimeMillis()
+        if (tapTimestamps.isNotEmpty() && now - tapTimestamps.last() > 2200L) {
+            tapTimestamps.clear()
+        }
+        tapTimestamps.addLast(now)
+        if (tapTimestamps.size > 6) tapTimestamps.removeFirst()
+        if (tapTimestamps.size >= 2) {
+            val diffs = tapTimestamps.zipWithNext { a, b -> b - a }
+            val avgMs = diffs.average()
+            if (avgMs > 250.0) {
+                setBpm((60000.0 / avgMs).toFloat())
+            }
+        }
+    }
+
+    fun toggleMetronome() {
+        val next = !_metronomeEnabled.value
+        _metronomeEnabled.value = next
+        engine.setMetronomeEnabled(next)
+        onToast(if (next) "Metronome ON (${_bpm.value.toInt()} BPM)" else "Metronome OFF")
+    }
+
+    fun toggleLoop() {
+        val next = !_loopEnabled.value
+        _loopEnabled.value = next
+        engine.setLoopRange(_loopStartMs.value, _loopEndMs.value, next)
+    }
+
+    fun setLoopRange(startMs: Long, endMs: Long) {
+        val s = startMs.coerceAtLeast(0L)
+        val e = endMs.coerceAtLeast(s + 500L)
+        _loopStartMs.value = s
+        _loopEndMs.value = e
+        engine.setLoopRange(s, e, _loopEnabled.value)
+    }
+
+    fun setLoopInAtPlayhead() {
+        val p = engine.positionMs.value
+        val end = if (p + 500L > _loopEndMs.value) p + 4000L else _loopEndMs.value
+        setLoopRange(p, end)
+        onToast("Loop IN: ${formatMs(p)}")
+    }
+
+    fun setLoopOutAtPlayhead() {
+        val p = engine.positionMs.value
+        val start = if (p < _loopStartMs.value + 500L) (p - 4000L).coerceAtLeast(0L) else _loopStartMs.value
+        setLoopRange(start, p.coerceAtLeast(start + 500L))
+        onToast("Loop OUT: ${formatMs(p)}")
+    }
+
+    fun setZoomPxPerSec(pxPerSec: Float) {
+        _zoomPxPerSec.value = pxPerSec.coerceIn(20f, 260f)
+    }
+
+    fun toggleSnap() { _snapEnabled.value = !_snapEnabled.value }
+
+    fun selectTrack(trackId: Int) { _selectedTrackId.value = trackId }
+
+    fun selectClip(trackId: Int, clipId: Int) {
+        _selectedTrackId.value = trackId
+        _selectedClipId.value = clipId
+    }
+
+    // --- Track Operations (Full DAW Track Management) ---
+    fun addEmptyTrack() {
+        val id = nextTrackId++
+        val colorIdx = (id - 1) % 6
+        val track = DawTrack(id = id, name = "Track $id", colorIndex = colorIdx)
+        hasSeededOnce = true
+        commitTracks(_tracks.value + track)
+        _selectedTrackId.value = id
+        onToast("Added ${track.name}")
+    }
+
+    fun deleteTrack(trackId: Int) {
+        val target = _tracks.value.firstOrNull { it.id == trackId } ?: return
+        val next = _tracks.value.filterNot { it.id == trackId }
+        hasSeededOnce = true
+        commitTracks(next)
+        if (_selectedTrackId.value == trackId) {
+            _selectedTrackId.value = next.firstOrNull()?.id
+            _selectedClipId.value = next.firstOrNull()?.clips?.firstOrNull()?.id
+        } else if (target.clips.any { it.id == _selectedClipId.value }) {
+            _selectedClipId.value = null
+        }
+        onToast("Deleted \"${target.name}\"")
+    }
+
+    fun deleteSelectedTrack() {
+        val id = _selectedTrackId.value ?: return
+        deleteTrack(id)
+    }
+
+    fun renameTrack(trackId: Int, newName: String) {
+        val clean = newName.trim().take(20)
+        if (clean.isEmpty()) return
+        updateTrack(trackId, recordUndo = true) { it.copy(name = clean) }
+        onToast("Renamed track to \"$clean\"")
+    }
+
+    fun setTrackColor(trackId: Int, colorIndex: Int) {
+        val safe = colorIndex.coerceIn(0, 5)
+        updateTrack(trackId, recordUndo = true) { t ->
+            t.copy(colorIndex = safe, clips = t.clips.map { it.copy(colorIndex = safe) })
+        }
+    }
+
+    fun duplicateTrack(trackId: Int) {
+        val src = _tracks.value.firstOrNull { it.id == trackId } ?: return
+        val newTrackId = nextTrackId++
+        val copiedClips = src.clips.map { c -> c.copy(id = nextClipId++) }
+        val copiedFx = src.fxPlugins.map { p -> p.copy(id = nextPluginId++) }
+        val dup = src.copy(
+            id = newTrackId,
+            name = "${src.name} Dup".take(20),
+            recordArmed = false,
+            fxPlugins = copiedFx,
+            clips = copiedClips
+        )
+        val idx = _tracks.value.indexOfFirst { it.id == trackId }
+        val list = _tracks.value.toMutableList()
+        list.add((idx + 1).coerceAtMost(list.size), dup)
+        commitTracks(list)
+        _selectedTrackId.value = newTrackId
+        _selectedClipId.value = copiedClips.firstOrNull()?.id
+        onToast("Duplicated \"${src.name}\"")
+    }
+
+    fun moveTrackOrder(trackId: Int, delta: Int) {
+        val list = _tracks.value.toMutableList()
+        val idx = list.indexOfFirst { it.id == trackId }
+        if (idx < 0) return
+        val target = (idx + delta).coerceIn(0, list.lastIndex)
+        if (target == idx) return
+        val item = list.removeAt(idx)
+        list.add(target, item)
+        commitTracks(list)
+    }
+
+    fun clearTrackClips(trackId: Int) {
+        val target = _tracks.value.firstOrNull { it.id == trackId } ?: return
+        updateTrack(trackId, recordUndo = true) { it.copy(clips = emptyList()) }
+        if (target.clips.any { it.id == _selectedClipId.value }) _selectedClipId.value = null
+        onToast("Cleared clips on \"${target.name}\"")
+    }
+
+    // --- Full-Screen DAW Overlay Navigation (Mixer & Plugins Screens) ---
+    fun openMixerScreen() {
+        _activeOverlay.value = DawScreenOverlay.MIXER
+    }
+
+    fun openPluginsScreen(trackId: Int? = null, pluginId: Int? = null) {
+        if (trackId != null) _selectedTrackId.value = trackId
+        _focusedPluginId.value = pluginId
+        _activeOverlay.value = DawScreenOverlay.PLUGINS
+    }
+
+    fun openMasteringScreen() {
+        _activeOverlay.value = DawScreenOverlay.MASTERING
+    }
+
+    fun focusPlugin(pluginId: Int?) {
+        _focusedPluginId.value = pluginId
+    }
+
+    fun closeOverlay() {
+        _focusedPluginId.value = null
+        _activeOverlay.value = DawScreenOverlay.TIMELINE
+    }
+
+    fun applyMasterPreset(name: String) {
+        setMasterFx { cur ->
+            when (name) {
+                "Spotify -14" -> cur.copy(
+                    masterBypass = false, eqEnabled = true, hpfHz = 30f, lowDb = 1.2f, midDb = -0.5f, highDb = 1.6f, airDb = 1.8f,
+                    sootheEnabled = true, sootheDepth = 0.34f, compEnabled = true, compThresholdDb = -14f, compRatio = 2.5f, compMakeupDb = 2.0f,
+                    tapeEnabled = true, tapeDrive = 0.24f, stereoWidth = 1.15f, limiterDriveDb = 3.5f, limiterCeilingDb = -1.0f,
+                    targetLufs = -14.0f, masterPresetName = name
+                )
+                "YouTube -14" -> cur.copy(
+                    masterBypass = false, eqEnabled = true, hpfHz = 35f, lowDb = 0.8f, midDb = 0.4f, highDb = 1.8f, airDb = 2.0f,
+                    sootheEnabled = true, sootheDepth = 0.38f, compEnabled = true, compThresholdDb = -15f, compRatio = 3.0f, compMakeupDb = 2.2f,
+                    tapeEnabled = false, stereoWidth = 1.10f, limiterDriveDb = 3.2f, limiterCeilingDb = -1.0f,
+                    targetLufs = -14.0f, masterPresetName = name
+                )
+                "Apple -16" -> cur.copy(
+                    masterBypass = false, eqEnabled = true, hpfHz = 28f, lowDb = 1.0f, midDb = 0f, highDb = 1.2f, airDb = 1.5f,
+                    sootheEnabled = true, sootheDepth = 0.28f, compEnabled = true, compThresholdDb = -12f, compRatio = 2.0f, compMakeupDb = 1.2f,
+                    tapeEnabled = true, tapeDrive = 0.28f, stereoWidth = 1.18f, limiterDriveDb = 1.8f, limiterCeilingDb = -1.2f,
+                    targetLufs = -16.0f, masterPresetName = name
+                )
+                "Club -9" -> cur.copy(
+                    masterBypass = false, eqEnabled = true, hpfHz = 32f, lowDb = 2.4f, midDb = -0.8f, highDb = 2.0f, airDb = 2.2f,
+                    sootheEnabled = true, sootheDepth = 0.42f, compEnabled = true, compThresholdDb = -18f, compRatio = 4.0f, compMakeupDb = 3.8f,
+                    tapeEnabled = true, tapeDrive = 0.42f, stereoWidth = 1.24f, limiterDriveDb = 6.5f, limiterCeilingDb = -0.3f,
+                    targetLufs = -9.0f, masterPresetName = name
+                )
+                "Podcast -16" -> cur.copy(
+                    masterBypass = false, eqEnabled = true, hpfHz = 80f, lowDb = 1.5f, midDb = 1.2f, highDb = 1.0f, airDb = 1.0f,
+                    sootheEnabled = true, sootheDepth = 0.45f, compEnabled = true, compThresholdDb = -18f, compRatio = 3.8f, compMakeupDb = 3.0f,
+                    tapeEnabled = false, stereoWidth = 0.90f, limiterDriveDb = 3.0f, limiterCeilingDb = -1.0f,
+                    targetLufs = -16.0f, masterPresetName = name
+                )
+                else -> cur.copy(
+                    masterBypass = false, eqEnabled = true, hpfHz = 30f, lowDb = 1.5f, midDb = 0.2f, highDb = 0.8f, airDb = 1.2f,
+                    sootheEnabled = true, sootheDepth = 0.26f, compEnabled = true, compThresholdDb = -13f, compRatio = 2.2f, compMakeupDb = 1.8f,
+                    tapeEnabled = true, tapeDrive = 0.55f, stereoWidth = 1.08f, limiterDriveDb = 2.8f, limiterCeilingDb = -0.8f,
+                    targetLufs = -13.0f, masterPresetName = "Warm Tape"
+                )
+            }
+        }
+        onToast("Master preset applied: $name")
+    }
+
+    /**
+     * Real Auto-Master Analyzer: renders current mixdown without mastering drive,
+     * measures true RMS / approximate integrated LUFS, and computes optimal Drive +
+     * Glue Comp + EQ + Soothe + Stereo Width to match the chosen streaming target.
+     */
+    fun runAutoMaster(targetLufs: Float = _masterFx.value.targetLufs) {
+        val currentTracks = _tracks.value
+        if (currentTracks.none { it.clips.isNotEmpty() }) {
+            onToast("Add audio clips to at least one track first")
+            return
+        }
+        if (_isAutoMastering.value) return
+        _isAutoMastering.value = true
+        scope.launch {
+            val result = withContext(Dispatchers.Default) {
+                val dryMaster = _masterFx.value.copy(masterBypass = true, limiterDriveDb = 0f, limiterCeilingDb = -0.5f)
+                val rendered = MultitrackDawEngine.renderMixdown(
+                    tracks = currentTracks,
+                    masterGainDb = _masterGainDb.value,
+                    targetSampleRate = 48000,
+                    masterFx = dryMaster,
+                    bpm = _bpm.value
+                )
+                var sumSq = 0.0
+                val samples = rendered.samples
+                var peak = 0f
+                for (s in samples) {
+                    val a = kotlin.math.abs(s)
+                    if (a > peak) peak = a
+                    sumSq += s * s
+                }
+                val rms = kotlin.math.sqrt(sumSq / samples.size.coerceAtLeast(1)).toFloat()
+                val estLufs = (20f * kotlin.math.log10(max(rms, 1e-4f))) - 0.6f
+                val deltaDb = (targetLufs - estLufs).coerceIn(0f, 12f)
+                Triple(estLufs, peak, deltaDb)
+            }
+            val (estLufs, _, deltaDb) = result
+            val compThresh = if (estLufs < -20f) -20f else -14f
+            val drive = (deltaDb * 0.78f).coerceIn(0.5f, 10.5f)
+            setMasterFx { cur ->
+                cur.copy(
+                    masterBypass = false,
+                    eqEnabled = true,
+                    hpfHz = 30f,
+                    lowDb = 1.2f,
+                    midDb = -0.4f,
+                    highDb = 1.6f,
+                    airDb = 1.8f,
+                    sootheEnabled = true,
+                    sootheDepth = 0.36f,
+                    compEnabled = true,
+                    compThresholdDb = compThresh,
+                    compRatio = 3.0f,
+                    compMakeupDb = (deltaDb * 0.25f).coerceIn(0.5f, 5f),
+                    tapeEnabled = true,
+                    tapeDrive = 0.26f,
+                    stereoWidth = 1.15f,
+                    limiterDriveDb = drive,
+                    limiterCeilingDb = if (targetLufs >= -10f) -0.3f else -1.0f,
+                    targetLufs = targetLufs,
+                    masterPresetName = "Auto ${"%.0f".format(targetLufs)} LUFS"
+                )
+            }
+            _isAutoMastering.value = false
+            onToast("Auto-Mastered (${"%.1f".format(estLufs)} -> ${"%.0f".format(targetLufs)} LUFS)")
+        }
+    }
+
+    // --- FX Rack Insert Plugin Management (10-Slot Wired Chain) ---
+    fun addPluginToTrack(trackId: Int, type: DawPluginType, openFace: Boolean = true) {
+        val track = _tracks.value.firstOrNull { it.id == trackId } ?: return
+        val slots = track.fxSlotsArray()
+        val firstEmpty = slots.indexOfFirst { it == null }.takeIf { it >= 0 } ?: 9
+        addPluginToTrackSlot(trackId, firstEmpty, type, openFace)
+    }
+
+    fun addPluginToTrackSlot(trackId: Int, slotIndex: Int, type: DawPluginType, openFace: Boolean = true) {
+        val safeSlot = slotIndex.coerceIn(0, com.example.audio.MAX_FX_SLOTS - 1)
+        val pId = nextPluginId++
+        val plugin = DawFxPlugin(id = pId, type = type, enabled = true, slotIndex = safeSlot)
+        updateTrack(trackId, recordUndo = true) { t ->
+            val current = t.fxSlotsArray().toMutableList()
+            current[safeSlot] = plugin
+            val ordered = current.mapIndexedNotNull { idx, item -> item?.copy(slotIndex = idx) }
+            t.copy(fxPlugins = ordered)
+        }
+        val history = (_lastUsedPlugins.value.filterNot { it == type }).toMutableList()
+        history.add(0, type)
+        _lastUsedPlugins.value = history.take(10)
+        if (openFace) _focusedPluginId.value = pId
+        onToast("Slot ${safeSlot + 1}: ${type.displayName}")
+    }
+
+    fun removePluginFromTrack(trackId: Int, pluginId: Int) {
+        if (_focusedPluginId.value == pluginId) _focusedPluginId.value = null
+        updateTrack(trackId, recordUndo = true) { t ->
+            t.copy(fxPlugins = t.fxPlugins.filterNot { it.id == pluginId })
+        }
+        onToast("Plugin removed")
+    }
+
+    fun togglePluginEnabled(trackId: Int, pluginId: Int) {
+        updateTrack(trackId, recordUndo = false) { t ->
+            t.copy(fxPlugins = t.fxPlugins.map { if (it.id == pluginId) it.copy(enabled = !it.enabled) else it })
+        }
+    }
+
+    fun movePluginOrder(trackId: Int, pluginId: Int, delta: Int) {
+        updateTrack(trackId, recordUndo = true) { t ->
+            val list = t.fxPlugins.toMutableList()
+            val idx = list.indexOfFirst { it.id == pluginId }
+            if (idx < 0) t else {
+                val target = (idx + delta).coerceIn(0, list.lastIndex)
+                if (target == idx) t else {
+                    val item = list.removeAt(idx)
+                    list.add(target, item)
+                    t.copy(fxPlugins = list)
+                }
+            }
+        }
+    }
+
+    fun updatePlugin(trackId: Int, pluginId: Int, transform: (DawFxPlugin) -> DawFxPlugin) {
+        updateTrack(trackId, recordUndo = false) { t ->
+            t.copy(fxPlugins = t.fxPlugins.map { if (it.id == pluginId) transform(it) else it })
+        }
+    }
+
+    fun setLatencyMode(mode: DawLatencyMode) {
+        engine.setLatencyMode(mode)
+        onToast("Latency: ${mode.label} (~${mode.approxMs}ms)")
+    }
+
+    fun setTrackReverbSend(trackId: Int, send: Float) {
+        val safe = send.coerceIn(0f, 1f)
+        updateTrack(trackId, recordUndo = false) {
+            it.copy(reverbSend = safe, fx = it.fx.copy(reverbSend = safe))
+        }
+    }
+
+    fun setTrackDelaySend(trackId: Int, send: Float) {
+        val safe = send.coerceIn(0f, 1f)
+        updateTrack(trackId, recordUndo = false) {
+            it.copy(delaySend = safe)
+        }
+    }
+
+    fun updateTrack(trackId: Int, recordUndo: Boolean = false, transform: (DawTrack) -> DawTrack) {
+        val next = _tracks.value.map { if (it.id == trackId) transform(it) else it }
+        if (recordUndo) {
+            commitTracks(next, recordUndo = true)
+        } else {
+            _tracks.value = next
+            engine.updateTracks(next)
+        }
+    }
+
+    fun toggleTrackArm(trackId: Int) {
+        val next = _tracks.value.map {
+            if (it.id == trackId) it.copy(recordArmed = !it.recordArmed)
+            else it.copy(recordArmed = false)
+        }
+        _tracks.value = next
+        _selectedTrackId.value = trackId
+        engine.updateTracks(next)
+    }
+
+    // --- Import Audio Clip onto selected or new track ---
+    fun importAudioToTrack(uri: Uri, addAsNewTrack: Boolean) {
+        scope.launch {
+            try {
+                onToast("Decoding audio file...")
+                val title = queryDisplayName(uri) ?: "Imported Clip"
+                val (wav, peaks) = withContext(Dispatchers.IO) {
+                    val decoded = AudioFileDecoder.decodeFromUri(appContext, uri)
+                    decoded to AudioEditorEngine.extractChannelPeaks(decoded, 0, 900)
+                }
+                val cId = nextClipId++
+                val startMs = if (addAsNewTrack) 0L else engine.positionMs.value
+                val current = _tracks.value.toMutableList()
+                val targetTrackId = if (addAsNewTrack || current.isEmpty()) {
+                    val newId = nextTrackId++
+                    val cleanName = title.substringBeforeLast(".").take(12)
+                    val newClip = DawClip(id = cId, name = cleanName, wav = wav, peaks = peaks, startMs = startMs, colorIndex = (newId - 1) % 6)
+                    current.add(DawTrack(id = newId, name = cleanName.ifBlank { "Audio $newId" }, colorIndex = (newId - 1) % 6, clips = listOf(newClip)))
+                    newId
+                } else {
+                    val selId = _selectedTrackId.value ?: current.first().id
+                    val idx = current.indexOfFirst { it.id == selId }.coerceAtLeast(0)
+                    val t = current[idx]
+                    val newClip = DawClip(id = cId, name = title.substringBeforeLast(".").take(16), wav = wav, peaks = peaks, startMs = startMs, colorIndex = t.colorIndex)
+                    current[idx] = t.copy(clips = t.clips + newClip)
+                    t.id
+                }
+                _selectedTrackId.value = targetTrackId
+                _selectedClipId.value = cId
+                commitTracks(current)
+                onToast("Loaded \"$title\" (${wav.durationMs / 1000}s)")
+            } catch (e: Exception) {
+                onToast(e.localizedMessage ?: "Failed to import audio")
+            }
+        }
+    }
+
+    // --- Live Multitrack Overdub Recording onto Armed Track ---
+    fun toggleRecordOverdub(formatConfig: AudioFormatConfig) {
+        if (_isOverdubRecording.value) {
+            stopOverdub()
+        } else {
+            val target = _tracks.value.firstOrNull { it.recordArmed }
+                ?: _tracks.value.firstOrNull { it.id == _selectedTrackId.value }
+                ?: _tracks.value.firstOrNull()
+                ?: run {
+                    addEmptyTrack()
+                    _tracks.value.first()
+                }
+            recordingTargetTrackId = target.id
+            recordingStartMs = engine.positionMs.value
+            val started = recorder.startRecording(formatConfig)
+            if (started) {
+                _isOverdubRecording.value = true
+                // Mute target track during punch-in so user hears backing tracks cleanly
+                engine.play(mutedTrackIds = setOf(target.id))
+                onToast("Recording on \"${target.name}\"...")
+            }
+        }
+    }
+
+    private fun stopOverdub() {
+        engine.pause()
+        _isOverdubRecording.value = false
+        val targetId = recordingTargetTrackId ?: return
+        scope.launch {
+            val finished = recorder.stopRecording() ?: run {
+                onToast("Take too short")
+                return@launch
+            }
+            val (wav, peaks) = withContext(Dispatchers.IO) {
+                val w = WavCodec.readWav(finished.file)
+                w to AudioEditorEngine.extractChannelPeaks(w, 0, 900)
+            }
+            val stamp = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+            val cId = nextClipId++
+            val list = _tracks.value.map { t ->
+                if (t.id == targetId) {
+                    val clip = DawClip(
+                        id = cId,
+                        name = "Rec $stamp",
+                        wav = wav,
+                        peaks = peaks,
+                        startMs = recordingStartMs,
+                        colorIndex = t.colorIndex
+                    )
+                    t.copy(clips = t.clips + clip)
+                } else t
+            }
+            _selectedTrackId.value = targetId
+            _selectedClipId.value = cId
+            commitTracks(list)
+            onSaveMasterTake("Take $stamp", finished.file, wav)
+            onToast("Recorded take onto track!")
+        }
+    }
+
+    // --- Non-Destructive Clip Drag & Edge Trim ---
+    fun snapTimeMs(ms: Long): Long {
+        if (!_snapEnabled.value) return ms.coerceAtLeast(0L)
+        val beatMs = (60000f / _bpm.value.coerceIn(50f, 220f)) / 2f // eighth-note snap
+        return (Math.round(ms / beatMs) * beatMs).toLong().coerceAtLeast(0L)
+    }
+
+    fun moveClipByMs(trackId: Int, clipId: Int, deltaMs: Long, finalCommit: Boolean = false) {
+        val next = _tracks.value.map { t ->
+            if (t.id != trackId) t else t.copy(
+                clips = t.clips.map { c ->
+                    if (c.id != clipId) c else {
+                        val raw = (c.startMs + deltaMs).coerceAtLeast(0L)
+                        c.copy(startMs = if (finalCommit) snapTimeMs(raw) else raw)
+                    }
+                }
+            )
+        }
+        if (finalCommit) commitTracks(next, recordUndo = true)
+        else { _tracks.value = next; engine.updateTracks(next) }
+    }
+
+    fun trimClipLeftByMs(trackId: Int, clipId: Int, deltaMs: Long) {
+        val next = _tracks.value.map { t ->
+            if (t.id != trackId) t else t.copy(
+                clips = t.clips.map { c ->
+                    if (c.id != clipId) c else {
+                        val maxDelta = (c.trimOutMs - c.trimInMs - 100L).coerceAtLeast(0L)
+                        val safeDelta = deltaMs.coerceIn(-c.trimInMs, maxDelta)
+                        c.copy(
+                            startMs = (c.startMs + safeDelta).coerceAtLeast(0L),
+                            trimInMs = (c.trimInMs + safeDelta).coerceIn(0L, c.trimOutMs - 100L)
+                        )
+                    }
+                }
+            )
+        }
+        _tracks.value = next
+        engine.updateTracks(next)
+    }
+
+    fun trimClipRightByMs(trackId: Int, clipId: Int, deltaMs: Long) {
+        val next = _tracks.value.map { t ->
+            if (t.id != trackId) t else t.copy(
+                clips = t.clips.map { c ->
+                    if (c.id != clipId) c else {
+                        val newOut = (c.trimOutMs + deltaMs).coerceIn(c.trimInMs + 100L, c.wav.durationMs)
+                        c.copy(trimOutMs = newOut)
+                    }
+                }
+            )
+        }
+        _tracks.value = next
+        engine.updateTracks(next)
+    }
+
+    // --- Clip Editing Operations ---
+    fun splitSelectedOrAtTime(timeMs: Long) {
+        val nextList = _tracks.value.toMutableList()
+        val selClipId = _selectedClipId.value
+        val selTrackId = _selectedTrackId.value
+
+        fun spans(c: DawClip) = timeMs > c.startMs + 40L && timeMs < c.endMs - 40L
+
+        // Priority 1: selected clip under cursor
+        var targetTi = -1
+        var targetCi = -1
+        if (selClipId != null) {
+            for (ti in nextList.indices) {
+                val ci = nextList[ti].clips.indexOfFirst { it.id == selClipId && spans(it) }
+                if (ci >= 0) { targetTi = ti; targetCi = ci; break }
+            }
+        }
+        // Priority 2: any clip on selected track under cursor
+        if (targetTi < 0 && selTrackId != null) {
+            val ti = nextList.indexOfFirst { it.id == selTrackId }
+            if (ti >= 0) {
+                val ci = nextList[ti].clips.indexOfFirst(::spans)
+                if (ci >= 0) { targetTi = ti; targetCi = ci }
+            }
+        }
+        // Priority 3: any track with a clip under cursor
+        if (targetTi < 0) {
+            for (ti in nextList.indices) {
+                val ci = nextList[ti].clips.indexOfFirst(::spans)
+                if (ci >= 0) { targetTi = ti; targetCi = ci; break }
+            }
+        }
+
+        if (targetTi >= 0 && targetCi >= 0) {
+            val t = nextList[targetTi]
+            val orig = t.clips[targetCi]
+            val splitOffset = timeMs - orig.startMs
+            val baseName = orig.name.removeSuffix(" A").removeSuffix(" B")
+            val left = orig.copy(trimOutMs = orig.trimInMs + splitOffset, name = "$baseName A")
+            val rightId = nextClipId++
+            val right = orig.copy(
+                id = rightId,
+                startMs = timeMs,
+                trimInMs = orig.trimInMs + splitOffset,
+                name = "$baseName B"
+            )
+            val updated = t.clips.toMutableList()
+            updated.removeAt(targetCi)
+            updated.add(targetCi, left)
+            updated.add(targetCi + 1, right)
+            nextList[targetTi] = t.copy(clips = updated)
+            _selectedTrackId.value = t.id
+            _selectedClipId.value = rightId
+            commitTracks(nextList)
+            onToast("Split at ${formatMs(timeMs)}")
+        } else {
+            onToast("Move playhead inside a clip to split")
+        }
+    }
+
+    fun copySelectedClip() {
+        val clip = findSelectedClip()?.second ?: run {
+            onToast("Select a clip first")
+            return
+        }
+        _clipboard.value = clip
+        onToast("Copied \"${clip.name}\"")
+    }
+
+    fun cutSelectedClip() {
+        val (trackId, clip) = findSelectedClip() ?: run {
+            onToast("Select a clip first")
+            return
+        }
+        _clipboard.value = clip
+        updateTrack(trackId, recordUndo = true) { t -> t.copy(clips = t.clips.filterNot { it.id == clip.id }) }
+        _selectedClipId.value = null
+        onToast("Cut \"${clip.name}\"")
+    }
+
+    fun pasteClipAtPlayhead() {
+        val cb = _clipboard.value ?: run {
+            onToast("Clipboard is empty")
+            return
+        }
+        val tId = _selectedTrackId.value ?: _tracks.value.firstOrNull()?.id ?: return
+        val newId = nextClipId++
+        val startMs = snapTimeMs(engine.positionMs.value)
+        val newClip = cb.copy(id = newId, startMs = startMs)
+        updateTrack(tId, recordUndo = true) { it.copy(clips = it.clips + newClip) }
+        _selectedClipId.value = newId
+        onToast("Pasted \"${cb.name}\"")
+    }
+
+    fun duplicateSelectedClip() {
+        val (trackId, clip) = findSelectedClip() ?: run {
+            onToast("Select a clip first")
+            return
+        }
+        val newId = nextClipId++
+        val dup = clip.copy(id = newId, startMs = clip.endMs, name = "${clip.name} Copy")
+        updateTrack(trackId, recordUndo = true) { it.copy(clips = it.clips + dup) }
+        _selectedClipId.value = newId
+        onToast("Duplicated \"${clip.name}\"")
+    }
+
+    fun deleteSelectedClip() {
+        val (trackId, clip) = findSelectedClip() ?: run {
+            onToast("Select a clip first")
+            return
+        }
+        updateTrack(trackId, recordUndo = true) { t -> t.copy(clips = t.clips.filterNot { it.id == clip.id }) }
+        _selectedClipId.value = null
+        onToast("Deleted \"${clip.name}\"")
+    }
+
+    fun toggleSelectedClipMute() {
+        val (trackId, clip) = findSelectedClip() ?: return
+        updateTrack(trackId, recordUndo = true) { t ->
+            t.copy(clips = t.clips.map { if (it.id == clip.id) it.copy(muted = !it.muted) else it })
+        }
+    }
+
+    fun updateSelectedClip(recordUndo: Boolean = false, transform: (DawClip) -> DawClip) {
+        val (trackId, clip) = findSelectedClip() ?: return
+        updateTrack(trackId, recordUndo = recordUndo) { t ->
+            t.copy(clips = t.clips.map { if (it.id == clip.id) transform(it) else it })
+        }
+    }
+
+    fun reverseSelectedClip() {
+        val (trackId, clip) = findSelectedClip() ?: return
+        scope.launch {
+            val (revWav, revPeaks) = withContext(Dispatchers.Default) {
+                val r = AudioEditorEngine.reverseRange(clip.wav, 0, clip.wav.frameCount)
+                r to AudioEditorEngine.extractChannelPeaks(r, 0, 900)
+            }
+            updateTrack(trackId, recordUndo = true) { t ->
+                t.copy(clips = t.clips.map { if (it.id == clip.id) it.copy(wav = revWav, peaks = revPeaks) else it })
+            }
+            onToast("Reversed \"${clip.name}\"")
+        }
+    }
+
+    fun normalizeSelectedClip() {
+        val (trackId, clip) = findSelectedClip() ?: return
+        scope.launch {
+            val (nWav, nPeaks) = withContext(Dispatchers.Default) {
+                val n = AudioEditorEngine.normalizeRange(clip.wav, 0, clip.wav.frameCount, -1f)
+                n to AudioEditorEngine.extractChannelPeaks(n, 0, 900)
+            }
+            updateTrack(trackId, recordUndo = true) { t ->
+                t.copy(clips = t.clips.map { if (it.id == clip.id) it.copy(wav = nWav, peaks = nPeaks) else it })
+            }
+            onToast("Normalized \"${clip.name}\" to -1 dB")
+        }
+    }
+
+    fun pitchShiftSelectedClip(semitones: Float) {
+        val (trackId, clip) = findSelectedClip() ?: return
+        scope.launch {
+            onToast("Pitch shifting...")
+            val (pWav, pPeaks) = withContext(Dispatchers.Default) {
+                val p = AudioEditorEngine.pitchShiftRange(clip.wav, 0, clip.wav.frameCount, semitones)
+                p to AudioEditorEngine.extractChannelPeaks(p, 0, 900)
+            }
+            updateTrack(trackId, recordUndo = true) { t ->
+                t.copy(clips = t.clips.map { if (it.id == clip.id) it.copy(wav = pWav, peaks = pPeaks) else it })
+            }
+            onToast("Pitch shifted ${if (semitones > 0f) "+" else ""}${"%.1f".format(semitones)} st")
+        }
+    }
+
+    fun moveClipToAdjacentTrack(delta: Int) {
+        val (trackId, clip) = findSelectedClip() ?: return
+        val list = _tracks.value.toMutableList()
+        val srcIdx = list.indexOfFirst { it.id == trackId }
+        if (srcIdx < 0) return
+        val dstIdx = (srcIdx + delta).coerceIn(0, list.lastIndex)
+        if (dstIdx == srcIdx) return
+        val dstTrack = list[dstIdx]
+        list[srcIdx] = list[srcIdx].copy(clips = list[srcIdx].clips.filterNot { it.id == clip.id })
+        list[dstIdx] = dstTrack.copy(clips = dstTrack.clips + clip.copy(colorIndex = dstTrack.colorIndex))
+        _selectedTrackId.value = dstTrack.id
+        commitTracks(list, recordUndo = true)
+        onToast("Moved clip to \"${dstTrack.name}\"")
+    }
+
+    fun renameSelectedClip(newName: String) {
+        val clean = newName.trim().take(24)
+        if (clean.isEmpty()) return
+        updateSelectedClip(recordUndo = true) { it.copy(name = clean) }
+        onToast("Renamed clip to \"$clean\"")
+    }
+
+    fun timeStretchSelectedClip(speedRatio: Float) {
+        val (trackId, clip) = findSelectedClip() ?: return
+        scope.launch {
+            onToast("Time-stretching clip...")
+            val (sWav, sPeaks) = withContext(Dispatchers.Default) {
+                val s = AudioEditorEngine.timeStretchPitchSafe(clip.wav, speedRatio.coerceIn(0.6f, 1.6f))
+                s to AudioEditorEngine.extractChannelPeaks(s, 0, 900)
+            }
+            updateTrack(trackId, recordUndo = true) { t ->
+                t.copy(clips = t.clips.map {
+                    if (it.id == clip.id) it.copy(wav = sWav, peaks = sPeaks, trimInMs = 0L, trimOutMs = sWav.durationMs) else it
+                })
+            }
+            onToast("Stretched ${"%.2f".format(speedRatio)}x")
+        }
+    }
+
+    fun addAutomationPointOnSelectedTrack(timeMs: Long, gainDb: Float) {
+        val tId = _selectedTrackId.value ?: return
+        val frame = ((timeMs.coerceAtLeast(0L) * engine.sampleRate) / 1000L).toInt()
+        updateTrack(tId, recordUndo = false) { t ->
+            val pts = t.automationPoints.toMutableList()
+            val near = pts.indexOfFirst { kotlin.math.abs(it.frame - frame) < engine.sampleRate / 6 }
+            if (near >= 0) pts[near] = AutomationPoint(frame, gainDb.coerceIn(-24f, 6f))
+            else pts.add(AutomationPoint(frame, gainDb.coerceIn(-24f, 6f)))
+            t.copy(automationPoints = pts.sortedBy { it.frame })
+        }
+    }
+
+    fun clearSelectedTrackAutomation() {
+        val tId = _selectedTrackId.value ?: return
+        updateTrack(tId, recordUndo = true) { it.copy(automationPoints = emptyList()) }
+        onToast("Cleared track automation")
+    }
+
+    // --- Export / Bounce Multitrack Session ---
+    fun bounceMixdown(format: ExportFormat, shareAfter: Boolean) {
+        val current = _tracks.value
+        if (current.flatMap { it.clips }.isEmpty()) {
+            onToast("Add at least one audio clip first")
+            return
+        }
+        if (_isExporting.value) return
+        _isExporting.value = true
+        engine.pause()
+        scope.launch {
+            try {
+                val (stereo, exportRes) = withContext(Dispatchers.IO) {
+                    val mixed = MultitrackDawEngine.renderMixdown(
+                        tracks = current,
+                        masterGainDb = _masterGainDb.value,
+                        targetSampleRate = 48000,
+                        masterFx = _masterFx.value,
+                        bpm = _bpm.value
+                    )
+                    val stamp = SimpleDateFormat("MMM d HH:mm", Locale.US).format(Date())
+                    val cfg = ExportSettings(format, 48000, BitDepth.PCM_24, ChannelMode.STEREO, 256, false)
+                    val res = ExportManager.exportAudio(appContext, mixed, "Kobir DAW $stamp", cfg)
+                    mixed to res
+                }
+                val stamp = SimpleDateFormat("MMM d HH:mm", Locale.US).format(Date())
+                val dir = File(appContext.filesDir, "recordings").apply { mkdirs() }
+                val file = File(dir, "kobir_daw_${System.currentTimeMillis()}.wav")
+                withContext(Dispatchers.IO) { WavCodec.writeWav(file, stereo, BitDepth.PCM_16) }
+                onSaveMasterTake("DAW Mix $stamp", file, stereo)
+                onToast("Exported ${format.label} (${exportRes.sizeBytes / 1024} KB)")
+                if (shareAfter) {
+                    ExportManager.shareExport(appContext, exportRes.shareUri, format.mimeType, "Kobir Studio DAW Mix")
+                }
+            } catch (e: Exception) {
+                onToast("Export failed: ${e.localizedMessage ?: "error"}")
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
+
+    fun findSelectedClip(): Pair<Int, DawClip>? {
+        val cId = _selectedClipId.value ?: return null
+        for (t in _tracks.value) {
+            val c = t.clips.firstOrNull { it.id == cId }
+            if (c != null) return t.id to c
+        }
+        return null
+    }
+
+    private fun formatMs(ms: Long): String {
+        val s = (ms / 1000L)
+        return "%02d:%02d.%d".format(s / 60, s % 60, (ms % 1000L) / 100L)
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return runCatching {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) c.getString(idx) else null
+                } else null
+            }
+        }.getOrNull()
+    }
+
+    fun release() {
+        engine.release()
+    }
+}
