@@ -97,4 +97,38 @@ object KobirV2Store {
     val liveVintageVerb = ConcurrentHashMap<Int, KobirVintageVerbEngine>()
     val liveHDelay = ConcurrentHashMap<Int, KobirHDelayEngine>()
     val liveMasterLevel = ConcurrentHashMap<Int, KobirMasterLevelEngine>()
+
+    // Dedicated stable IDs for the Mixer Console's AUX REV & AUX DLY send buses
+    const val AUX_REVERB_PLUGIN_ID = -101
+    const val AUX_DELAY_PLUGIN_ID = -102
+
+    init {
+        // Default AUX Send Buses to 100% wet (Return fader controls blend cleanly)
+        vintageVerb.update(AUX_REVERB_PLUGIN_ID) {
+            VintageVerbState(
+                presetName = "Vintage Vocal Hall",
+                algo = VintageVerbAlgo.CONCERT_HALL,
+                color = VintageVerbColor.COLOR_1980S,
+                mix = 100f,
+                preDelayMs = 24f,
+                decaySec = 2.4f,
+                lowCutHz = 180f,
+                highCutHz = 8500f
+            )
+        }
+        hDelay.update(AUX_DELAY_PLUGIN_ID) {
+            HDelayState(
+                presetName = "1/8 Note Vocal",
+                delayMs = 320f,
+                noteDiv = HDelayNoteDiv.N_1_8,
+                syncMode = HDelaySyncMode.HOST,
+                stereoMode = HDelayStereoMode.PING_PONG,
+                feedbackPct = 38f,
+                hiPassHz = 220f,
+                loPassHz = 5200f,
+                analogMode = 2,
+                dryWetPct = 100f
+            )
+        }
+    }
 }

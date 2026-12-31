@@ -41,28 +41,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
-import com.example.R
 import com.example.audio.DawBus
 import com.example.audio.DawLatencyMode
 import com.example.audio.DawMasterFx
 import com.example.audio.DawTrack
-import com.example.audio.KobirReverbMode
+import com.example.audio.HDelaySyncMode
+import com.example.audio.KobirV2Store
 import com.example.ui.MultitrackDawController
-import com.example.ui.components.CompactPill
 import com.example.ui.components.DualLedLadderMeter
-import com.example.ui.components.ProHorizontalSlider
+import com.example.ui.components.KobirHDelayFace
+import com.example.ui.components.KobirVintageVerbFace
 import com.example.ui.components.ProVerticalFader
 import com.example.ui.components.RotaryKnob
+import com.example.ui.components.StudioKnob
+import com.example.ui.components.StudioKnobStyle
 import com.example.ui.components.regionColor
 import com.example.ui.theme.BrushedSilverBright
 import com.example.ui.theme.BrushedSilverDim
@@ -103,6 +101,8 @@ fun DawMixerScreen(daw: MultitrackDawController) {
     val isPlaying by daw.engine.isPlaying.collectAsStateWithLifecycle()
     val positionMs by daw.engine.positionMs.collectAsStateWithLifecycle()
     val bpm by daw.bpm.collectAsStateWithLifecycle()
+    val auxVerbState by KobirV2Store.vintageVerb.flow(KobirV2Store.AUX_REVERB_PLUGIN_ID).collectAsStateWithLifecycle()
+    val auxDelayState by KobirV2Store.hDelay.flow(KobirV2Store.AUX_DELAY_PLUGIN_ID).collectAsStateWithLifecycle()
 
     var auxSheet by remember { mutableStateOf(AuxEditorSheet.NONE) }
     val theme = LocalDawTheme.current
@@ -146,16 +146,16 @@ fun DawMixerScreen(daw: MultitrackDawController) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = when (auxSheet) {
-                        AuxEditorSheet.REVERB -> "AUX REVERB STUDIO"
-                        AuxEditorSheet.DELAY -> "AUX DELAY STUDIO"
+                        AuxEditorSheet.REVERB -> "AUX REV • VINTAGE VERB"
+                        AuxEditorSheet.DELAY -> "AUX DLY • H-DELAY"
                         AuxEditorSheet.NONE -> "CONSOLE MIXER"
                     },
                     fontFamily = MonoFontFamily,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     color = when (auxSheet) {
-                        AuxEditorSheet.REVERB -> LedAmberWarn
-                        AuxEditorSheet.DELAY -> Color(0xFF9EA6FF)
+                        AuxEditorSheet.REVERB -> Color(0xFFF59E0B)
+                        AuxEditorSheet.DELAY -> Color(0xFFFB923C)
                         AuxEditorSheet.NONE -> CyanStudioSoft
                     }
                 )
@@ -232,24 +232,19 @@ fun DawMixerScreen(daw: MultitrackDawController) {
             }
         }
 
-        // Custom Full-Screen Aux Reverb / Aux Delay Editors when tapped!
+        // Open the FULL flagship hardware plugin faceplate directly inside AUX REV / AUX DLY!
         when (auxSheet) {
             AuxEditorSheet.REVERB -> {
-                AuxReverbStudioEditor(
-                    masterFx = masterFx,
-                    onUpdate = { fn -> daw.setMasterFx(fn) },
-                    onClose = { auxSheet = AuxEditorSheet.NONE },
-                    modifier = Modifier.weight(1f)
+                KobirVintageVerbFace(
+                    pluginId = KobirV2Store.AUX_REVERB_PLUGIN_ID,
+                    modifier = Modifier.weight(1f).fillMaxWidth()
                 )
                 return@Column
             }
             AuxEditorSheet.DELAY -> {
-                AuxDelayStudioEditor(
-                    masterFx = masterFx,
-                    bpm = bpm,
-                    onUpdate = { fn -> daw.setMasterFx(fn) },
-                    onClose = { auxSheet = AuxEditorSheet.NONE },
-                    modifier = Modifier.weight(1f)
+                KobirHDelayFace(
+                    pluginId = KobirV2Store.AUX_DELAY_PLUGIN_ID,
+                    modifier = Modifier.weight(1f).fillMaxWidth()
                 )
                 return@Column
             }
@@ -368,42 +363,72 @@ fun DawMixerScreen(daw: MultitrackDawController) {
                 }
             }
 
-            // Dedicated Customizable AUX REVERB RETURN Bus Strip
+            // AUX REV Strip — powered directly by flagship KOBIR VINTAGE VERB
+            val revAccent = Color(0xFFF59E0B)
             Column(
                 modifier = Modifier
-                    .width(96.dp)
+                    .width(98.dp)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Brush.verticalGradient(listOf(Color(0xFF28252E), Color(0xFF1D1B22))))
-                    .border(1.2.dp, LedAmberWarn.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                    .background(Brush.verticalGradient(listOf(Color(0xFF2B060D), Color(0xFF160407))))
+                    .border(1.3.dp, revAccent.copy(alpha = 0.8f), RoundedCornerShape(10.dp))
                     .padding(horizontal = 6.dp, vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text("AUX REV", fontFamily = MonoFontFamily, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = LedAmberWarn)
+                Text("AUX REV", fontFamily = MonoFontFamily, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = revAccent)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(5.dp))
-                        .background(LedAmberWarn.copy(alpha = 0.18f))
-                        .border(0.8.dp, LedAmberWarn.copy(alpha = 0.7f), RoundedCornerShape(5.dp))
+                        .background(if (auxVerbState.bypass) StudioRackWell else revAccent.copy(alpha = 0.2f))
+                        .border(0.8.dp, revAccent.copy(alpha = 0.85f), RoundedCornerShape(5.dp))
                         .clickable { auxSheet = AuxEditorSheet.REVERB }
-                        .padding(vertical = 4.dp),
+                        .padding(vertical = 4.dp)
+                        .testTag("aux_rev_open_btn"),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.Tune, "Customize Reverb", tint = LedAmberWarn, modifier = Modifier.size(11.dp))
+                    Icon(Icons.Rounded.Tune, "Open Kobir Vintage Verb", tint = revAccent, modifier = Modifier.size(11.dp))
                     Spacer(Modifier.width(3.dp))
-                    Text("EDIT", fontFamily = MonoFontFamily, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = LedAmberWarn)
+                    Text("VERB", fontFamily = MonoFontFamily, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = revAccent)
                 }
-                Text(masterFx.reverbMode.label.uppercase(), fontFamily = MonoFontFamily, fontSize = 7.sp, color = BrushedSilverDim)
-                RotaryKnob("ROOM", masterFx.reverbRoomSize, 0f..1f, "${(masterFx.reverbRoomSize * 100).roundToInt()}%", { v -> daw.setMasterFx { it.copy(reverbRoomSize = v) } }, defaultValue = 0.72f, accentColor = CyanStudio, size = 42.dp)
-                RotaryKnob("DAMP", masterFx.reverbDamping, 0f..0.85f, "${(masterFx.reverbDamping * 100).roundToInt()}%", { v -> daw.setMasterFx { it.copy(reverbDamping = v) } }, defaultValue = 0.42f, accentColor = Color(0xFFBF5AF2), size = 42.dp)
+                Text(
+                    text = "${auxVerbState.algo.label.take(10).uppercase()} • ${auxVerbState.color.label}",
+                    fontFamily = MonoFontFamily,
+                    fontSize = 6.5.sp,
+                    color = Color(0xFFFCD34D),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                StudioKnob(
+                    label = "DECAY",
+                    value = auxVerbState.decaySec,
+                    valueRange = 0.2f..70f,
+                    valueText = if (auxVerbState.decaySec >= 10f) "${"%.1f".format(auxVerbState.decaySec)}s" else "${"%.2f".format(auxVerbState.decaySec)}s",
+                    onValueChange = { v -> KobirV2Store.vintageVerb.update(KobirV2Store.AUX_REVERB_PLUGIN_ID) { it.copy(decaySec = v) } },
+                    defaultValue = 2.4f,
+                    accentColor = Color(0xFFEA580C),
+                    size = 35.dp,
+                    style = StudioKnobStyle.VINTAGE_FLAT,
+                    logarithmic = true
+                )
+                StudioKnob(
+                    label = "MIX",
+                    value = auxVerbState.mix,
+                    valueRange = 0f..100f,
+                    valueText = "${auxVerbState.mix.roundToInt()}%",
+                    onValueChange = { v -> KobirV2Store.vintageVerb.update(KobirV2Store.AUX_REVERB_PLUGIN_ID) { it.copy(mix = v) } },
+                    defaultValue = 100f,
+                    accentColor = revAccent,
+                    size = 35.dp,
+                    style = StudioKnobStyle.VINTAGE_FLAT
+                )
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     ProVerticalFader(
                         value = masterFx.reverbReturnGain,
                         valueRange = 0f..1f,
-                        accentColor = LedAmberWarn,
+                        accentColor = revAccent,
                         defaultValue = 0.45f,
                         onValueChange = { r -> daw.setMasterFx { it.copy(reverbReturnGain = r) } },
                         modifier = Modifier.fillMaxSize()
@@ -412,38 +437,71 @@ fun DawMixerScreen(daw: MultitrackDawController) {
                 Text("${(masterFx.reverbReturnGain * 100).roundToInt()}%", fontFamily = MonoFontFamily, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = BrushedSilverBright)
             }
 
-            // Dedicated Customizable AUX STEREO PING-PONG DELAY RETURN Bus Strip
-            val dlyAccent = Color(0xFF8E9AFF)
+            // AUX DLY Strip — powered directly by flagship KOBIR H-DELAY
+            val dlyAccent = Color(0xFFFB923C)
             Column(
                 modifier = Modifier
-                    .width(96.dp)
+                    .width(98.dp)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Brush.verticalGradient(listOf(Color(0xFF202533), Color(0xFF171A24))))
-                    .border(1.2.dp, dlyAccent.copy(alpha = 0.75f), RoundedCornerShape(10.dp))
+                    .background(Brush.verticalGradient(listOf(Color(0xFF3E2207), Color(0xFF1E1004))))
+                    .border(1.3.dp, dlyAccent.copy(alpha = 0.85f), RoundedCornerShape(10.dp))
                     .padding(horizontal = 6.dp, vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text("AUX DLY", fontFamily = MonoFontFamily, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = dlyAccent)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(5.dp))
-                        .background(dlyAccent.copy(alpha = 0.18f))
-                        .border(0.8.dp, dlyAccent.copy(alpha = 0.7f), RoundedCornerShape(5.dp))
+                        .background(if (auxDelayState.bypass) StudioRackWell else dlyAccent.copy(alpha = 0.22f))
+                        .border(0.8.dp, dlyAccent.copy(alpha = 0.85f), RoundedCornerShape(5.dp))
                         .clickable { auxSheet = AuxEditorSheet.DELAY }
-                        .padding(vertical = 4.dp),
+                        .padding(vertical = 4.dp)
+                        .testTag("aux_dly_open_btn"),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.Tune, "Customize Delay", tint = dlyAccent, modifier = Modifier.size(11.dp))
+                    Icon(Icons.Rounded.Tune, "Open Kobir H-Delay", tint = dlyAccent, modifier = Modifier.size(11.dp))
                     Spacer(Modifier.width(3.dp))
-                    Text("EDIT", fontFamily = MonoFontFamily, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = dlyAccent)
+                    Text("H-DLY", fontFamily = MonoFontFamily, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = dlyAccent)
                 }
-                Text(if (masterFx.delayTempoSync) "SYNC 1/8" else "${masterFx.delayTimeMs.roundToInt()}MS", fontFamily = MonoFontFamily, fontSize = 7.sp, color = BrushedSilverDim)
-                RotaryKnob("FDBK", masterFx.delayFeedback, 0f..0.82f, "${(masterFx.delayFeedback * 100).roundToInt()}%", { v -> daw.setMasterFx { it.copy(delayFeedback = v) } }, defaultValue = 0.42f, accentColor = dlyAccent, size = 42.dp)
-                RotaryKnob("TIME", masterFx.delayTimeMs, 50f..950f, "${masterFx.delayTimeMs.roundToInt()}", { v -> daw.setMasterFx { it.copy(delayTimeMs = v, delayTempoSync = false) } }, defaultValue = 320f, accentColor = Color(0xFF64D2FF), size = 42.dp)
+                val syncTag = when (auxDelayState.syncMode) {
+                    HDelaySyncMode.MS -> "${auxDelayState.delayMs.roundToInt()}MS"
+                    HDelaySyncMode.BPM, HDelaySyncMode.HOST -> auxDelayState.noteDiv.label
+                }
+                Text(
+                    text = "${auxDelayState.stereoMode.label} • $syncTag",
+                    fontFamily = MonoFontFamily,
+                    fontSize = 6.5.sp,
+                    color = Color(0xFFFED7AA),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                StudioKnob(
+                    label = "FDBK",
+                    value = auxDelayState.feedbackPct,
+                    valueRange = 0f..200f,
+                    valueText = "${auxDelayState.feedbackPct.roundToInt()}%",
+                    onValueChange = { v -> KobirV2Store.hDelay.update(KobirV2Store.AUX_DELAY_PLUGIN_ID) { it.copy(feedbackPct = v) } },
+                    defaultValue = 38f,
+                    accentColor = dlyAccent,
+                    size = 35.dp,
+                    style = StudioKnobStyle.HDELAY_SILVER_RING
+                )
+                StudioKnob(
+                    label = "TIME",
+                    value = auxDelayState.delayMs,
+                    valueRange = 1f..3500f,
+                    valueText = "${auxDelayState.delayMs.roundToInt()}ms",
+                    onValueChange = { v -> KobirV2Store.hDelay.update(KobirV2Store.AUX_DELAY_PLUGIN_ID) { it.copy(delayMs = v, syncMode = HDelaySyncMode.MS) } },
+                    defaultValue = 320f,
+                    accentColor = Color(0xFFFACC15),
+                    size = 35.dp,
+                    style = StudioKnobStyle.HDELAY_SILVER_RING,
+                    logarithmic = true
+                )
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     ProVerticalFader(
                         value = masterFx.delayReturnGain,
@@ -817,179 +875,6 @@ private fun CustomBusChannelStrip(
             fontWeight = FontWeight.Bold,
             color = Color(0xFFE0F2FE)
         )
-    }
-}
-
-@Composable
-private fun AuxReverbStudioEditor(
-    masterFx: DawMasterFx,
-    onUpdate: ((DawMasterFx) -> DawMasterFx) -> Unit,
-    onClose: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val preview = if (LocalInspectionMode.current) painterResource(R.drawable.img_plugin_reverb_1798612162728) else null
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(145.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .border(1.2.dp, LedAmberWarn.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
-        ) {
-            AsyncImage(
-                model = R.drawable.img_plugin_reverb_1798612162728,
-                contentDescription = "Aux Reverb Chamber",
-                placeholder = preview,
-                error = preview,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC0C0E14))))
-            )
-            Row(
-                modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom
-            ) {
-                Column {
-                    Text("KOBIR AUX REVERB BUS", fontFamily = MonoFontFamily, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                    Text("Shared Stereo Pre-Delay • Mode • Low-Cut • Width", fontFamily = MonoFontFamily, fontSize = 9.sp, color = LedAmberWarn)
-                }
-                Icon(Icons.Rounded.Close, "Close", tint = Color.White, modifier = Modifier.size(22.dp).clickable(onClick = onClose))
-            }
-        }
-
-        // Mode Pills
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            KobirReverbMode.entries.forEach { m ->
-                CompactPill(m.label.uppercase(), true, if (masterFx.reverbMode == m) LedAmberWarn else BrushedSilverDim) {
-                    onUpdate { it.copy(reverbMode = m) }
-                }
-            }
-        }
-
-        // Primary Rotary Controls
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(StudioPanelDark)
-                .border(1.dp, MetallicBorderSoft, RoundedCornerShape(12.dp))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                RotaryKnob("Room", masterFx.reverbRoomSize, 0f..1f, "${(masterFx.reverbRoomSize * 100).roundToInt()}%", { v -> onUpdate { it.copy(reverbRoomSize = v) } }, defaultValue = 0.72f, accentColor = CyanStudio, size = 62.dp)
-                RotaryKnob("Pre-Dly", masterFx.reverbPreDelayMs, 0f..150f, "${masterFx.reverbPreDelayMs.roundToInt()}ms", { v -> onUpdate { it.copy(reverbPreDelayMs = v) } }, defaultValue = 20f, accentColor = LedAmberWarn, size = 62.dp)
-                RotaryKnob("Damp", masterFx.reverbDamping, 0f..0.88f, "${(masterFx.reverbDamping * 100).roundToInt()}%", { v -> onUpdate { it.copy(reverbDamping = v) } }, defaultValue = 0.42f, accentColor = Color(0xFFBF5AF2), size = 62.dp)
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                RotaryKnob("Low Cut", masterFx.reverbLowCutHz, 40f..900f, "${masterFx.reverbLowCutHz.roundToInt()}Hz", { v -> onUpdate { it.copy(reverbLowCutHz = v) } }, defaultValue = 180f, accentColor = LedGreenSafe, size = 62.dp)
-                RotaryKnob("Width", masterFx.reverbWidth, 0f..1.4f, "${(masterFx.reverbWidth * 100).roundToInt()}%", { v -> onUpdate { it.copy(reverbWidth = v) } }, defaultValue = 1.0f, accentColor = Color(0xFF64D2FF), size = 62.dp)
-                RotaryKnob("Return", masterFx.reverbReturnGain, 0f..1f, "${(masterFx.reverbReturnGain * 100).roundToInt()}%", { v -> onUpdate { it.copy(reverbReturnGain = v) } }, defaultValue = 0.45f, accentColor = LedAmberWarn, size = 62.dp)
-            }
-        }
-    }
-}
-
-@Composable
-private fun AuxDelayStudioEditor(
-    masterFx: DawMasterFx,
-    bpm: Float,
-    onUpdate: ((DawMasterFx) -> DawMasterFx) -> Unit,
-    onClose: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val dlyAccent = Color(0xFF8E9AFF)
-    val preview = if (LocalInspectionMode.current) painterResource(R.drawable.img_plugin_space_mod_1798612161187) else null
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(145.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .border(1.2.dp, dlyAccent.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
-        ) {
-            AsyncImage(
-                model = R.drawable.img_plugin_space_mod_1798612161187,
-                contentDescription = "Aux Stereo Delay",
-                placeholder = preview,
-                error = preview,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC0C0E14))))
-            )
-            Row(
-                modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom
-            ) {
-                Column {
-                    Text("KOBIR AUX DELAY BUS", fontFamily = MonoFontFamily, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                    Text("Stereo Ping-Pong • Tempo Sync • Filtered Feedback", fontFamily = MonoFontFamily, fontSize = 9.sp, color = dlyAccent)
-                }
-                Icon(Icons.Rounded.Close, "Close", tint = Color.White, modifier = Modifier.size(22.dp).clickable(onClick = onClose))
-            }
-        }
-
-        // Sync & Ping-Pong switches
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CompactPill(
-                if (masterFx.delayTempoSync) "TEMPO SYNC ON (${(60000f / bpm * 0.5f).roundToInt()}ms)" else "TEMPO SYNC OFF",
-                true,
-                if (masterFx.delayTempoSync) LedGreenSafe else BrushedSilverDim
-            ) { onUpdate { it.copy(delayTempoSync = !it.delayTempoSync) } }
-            CompactPill(
-                if (masterFx.delayPingPong) "PING-PONG ON" else "STEREO PARALLEL",
-                true,
-                if (masterFx.delayPingPong) dlyAccent else BrushedSilverDim
-            ) { onUpdate { it.copy(delayPingPong = !it.delayPingPong) } }
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(StudioPanelDark)
-                .border(1.dp, MetallicBorderSoft, RoundedCornerShape(12.dp))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                RotaryKnob("Time", masterFx.delayTimeMs, 40f..1100f, if (masterFx.delayTempoSync) "1/8" else "${masterFx.delayTimeMs.roundToInt()}ms", { v -> onUpdate { it.copy(delayTimeMs = v, delayTempoSync = false) } }, defaultValue = 320f, accentColor = CyanStudio, size = 62.dp)
-                RotaryKnob("Feedback", masterFx.delayFeedback, 0f..0.82f, "${(masterFx.delayFeedback * 100).roundToInt()}%", { v -> onUpdate { it.copy(delayFeedback = v) } }, defaultValue = 0.42f, accentColor = dlyAccent, size = 62.dp)
-                RotaryKnob("Return", masterFx.delayReturnGain, 0f..1f, "${(masterFx.delayReturnGain * 100).roundToInt()}%", { v -> onUpdate { it.copy(delayReturnGain = v) } }, defaultValue = 0.35f, accentColor = LedAmberWarn, size = 62.dp)
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Low Cut Filter: ${masterFx.delayLowCutHz.roundToInt()} Hz", fontFamily = MonoFontFamily, fontSize = 9.sp, color = BrushedSilverDim)
-                ProHorizontalSlider(masterFx.delayLowCutHz, 40f..1200f, LedGreenSafe, 220f, { v -> onUpdate { it.copy(delayLowCutHz = v) } })
-                Spacer(Modifier.height(4.dp))
-                Text("High Cut / Tape Warmth: ${masterFx.delayHighCutHz.roundToInt()} Hz", fontFamily = MonoFontFamily, fontSize = 9.sp, color = BrushedSilverDim)
-                ProHorizontalSlider(masterFx.delayHighCutHz, 1200f..14000f, dlyAccent, 4800f, { v -> onUpdate { it.copy(delayHighCutHz = v) } })
-            }
-        }
     }
 }
 

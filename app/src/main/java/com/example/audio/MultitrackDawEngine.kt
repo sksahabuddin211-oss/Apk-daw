@@ -186,7 +186,7 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                 track = audioTrack
             }
 
-            val state = MultitrackMixerState(sr.toFloat())
+            val state = MultitrackMixerState(sr.toFloat(), isLive = true)
             val lufs = LufsTracker()
             val fftAnalyzer = SpectrumAnalyzer(32)
             val maxChunk = 512
@@ -332,22 +332,23 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                         )
                     }
                 }
-            } finally {
-                synchronized(trackLock) {
-                    runCatching {
-                        audioTrack.pause()
-                        audioTrack.flush()
-                        audioTrack.stop()
+                } finally {
+                    state.releaseLiveRefs()
+                    synchronized(trackLock) {
+                        runCatching {
+                            audioTrack.pause()
+                            audioTrack.flush()
+                            audioTrack.stop()
+                        }
+                        runCatching { audioTrack.release() }
+                        if (track === audioTrack) track = null
                     }
-                    runCatching { audioTrack.release() }
-                    if (track === audioTrack) track = null
+                    if (sessionSeq.get() == mySession) {
+                        isPlayingFlag.set(false)
+                        _isPlaying.value = false
+                        _meters.value = DawMeterSnapshot(latencyMode = latencyModeRef.get())
+                    }
                 }
-                if (sessionSeq.get() == mySession) {
-                    isPlayingFlag.set(false)
-                    _isPlaying.value = false
-                    _meters.value = DawMeterSnapshot(latencyMode = latencyModeRef.get())
-                }
-            }
         }
     }
 
@@ -432,7 +433,7 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
         val masterGrDb: Float
     )
 
-    private class MultitrackMixerState(private val sr: Float) {
+    private class MultitrackMixerState(private val sr: Float, private val isLive: Boolean = false) {
         private val trackFxChains = mutableMapOf<Int, TrackPluginChainState>()
         private val busFxChains = mutableMapOf<Int, TrackPluginChainState>()
         private val busBuffersL = Array(MAX_CUSTOM_BUSES) { FloatArray(2048) }
@@ -448,31 +449,28 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
         private var mCompEnv = 0.0
         private var mCompGain = 1.0
 
-        // Shared AUX Reverb Send Bus (Pre-delay + Low Cut + 4 Stereo Damped Combs + Stereo Width)
-        private val revPreSize = (sr * 0.18f).toInt().coerceAtLeast(256)
-        private val revPreL = FloatArray(revPreSize)
-        private val revPreR = FloatArray(revPreSize)
-        private var revPreWrite = 0
-        private val revHpL = Biquad.highPass(180f, sr, 0.707f)
-        private val revHpR = Biquad.highPass(180f, sr, 0.707f)
-        private var lastRevHp = 180f
-        private val revCombL = intArrayOf(1116, 1356, 1491, 1617).map { FloatArray((it * sr / 44100f).toInt().coerceAtLeast(32)) }
-        private val revCombR = intArrayOf(1188, 1422, 1557, 1685).map { FloatArray((it * sr / 44100f).toInt().coerceAtLeast(32)) }
-        private val combIdxL = IntArray(4)
-        private val combIdxR = IntArray(4)
-        private val revLpL = FloatArray(4)
-        private val revLpR = FloatArray(4)
+        // Flagship AUX REV Send Bus — powered directly by KOBIR VINTAGE VERB (22-Algo 8-Ch FDN)
+        private val auxVintageVerb = KobirVintageVerbEngine(sr.toDouble())
+        // Flagship AUX DLY Send Bus — powered directly by KOBIR H-DELAY (Stereo Analog/Digital)
+        private val auxHDelay = KobirHDelayEngine(sr.toDouble())
 
-        // Shared AUX Stereo Ping-Pong Delay Send Bus (Time/Sync + Feedback + LowCut + HighCut)
-        private val dlyBufSize = (sr * 1.4f).toInt().coerceAtLeast(1024)
-        private val dlyBufL = FloatArray(dlyBufSize)
-        private val dlyBufR = FloatArray(dlyBufSize)
-        private var dlyWrite = 0
-        private val dlyHpL = Biquad.highPass(220f, sr, 0.707f)
-        private val dlyHpR = Biquad.highPass(220f, sr, 0.707f)
-        private var dlyLpStateL = 0f
-        private var dlyLpStateR = 0f
-        private var lastDlyHp = 220f
+        init {
+            if (isLive) {
+                KobirV2Store.liveVintageVerb[KobirV2Store.AUX_REVERB_PLUGIN_ID] = auxVintageVerb
+                KobirV2Store.liveHDelay[KobirV2Store.AUX_DELAY_PLUGIN_ID] = auxHDelay
+            }
+        }
+
+        fun releaseLiveRefs() {
+            if (isLive) {
+                if (KobirV2Store.liveVintageVerb[KobirV2Store.AUX_REVERB_PLUGIN_ID] === auxVintageVerb) {
+                    KobirV2Store.liveVintageVerb.remove(KobirV2Store.AUX_REVERB_PLUGIN_ID)
+                }
+                if (KobirV2Store.liveHDelay[KobirV2Store.AUX_DELAY_PLUGIN_ID] === auxHDelay) {
+                    KobirV2Store.liveHDelay.remove(KobirV2Store.AUX_DELAY_PLUGIN_ID)
+                }
+            }
+        }
 
         private var limiterGain = 1f
 
@@ -729,95 +727,29 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                 busPeakR[bus.id] = pkR
             }
 
-            // Shared Customizable AUX REVERB RETURN Bus (Mode, Pre-Delay, LowCut, Room, Damp, Stereo Width)
+            // Shared AUX REVERB Send Bus — powered by KOBIR VINTAGE VERB (22-Algo 8-Ch FDN)
             val revRetGain = masterFx.reverbReturnGain.coerceIn(0f, 1f)
             if (revRetGain > 0.005f) {
-                val rMode = masterFx.reverbMode
-                val revHpHz = masterFx.reverbLowCutHz.coerceIn(40f, 900f)
-                if (abs(revHpHz - lastRevHp) > 10f) {
-                    val c = Biquad.highPass(revHpHz, sr, 0.707f)
-                    revHpL.copyCoefficientsFrom(c); revHpR.copyCoefficientsFrom(c); lastRevHp = revHpHz
-                }
-                val preSmp = ((masterFx.reverbPreDelayMs.coerceIn(0f, 150f) * 0.001f) * sr).toInt().coerceIn(0, revPreSize - 2)
-                val sizeScaled = (masterFx.reverbRoomSize.coerceIn(0f, 1f) * rMode.sizeScale).coerceIn(0.1f, 0.98f)
-                val fb = (0.48f + sizeScaled * 0.41f).coerceIn(0.45f, 0.90f)
-                val damp = (masterFx.reverbDamping.coerceIn(0f, 0.9f) + rMode.dampOffset).coerceIn(0.06f, 0.88f)
-                val width = masterFx.reverbWidth.coerceIn(0f, 1.4f)
-
-                for (i in 0 until n) {
-                    val sL = revHpL.process(revSendL[i])
-                    val sR = revHpR.process(revSendR[i])
-                    revPreL[revPreWrite] = sL
-                    revPreR[revPreWrite] = sR
-                    val rp = (revPreWrite - preSmp + revPreSize) % revPreSize
-                    val inL = revPreL[rp]
-                    val inR = revPreR[rp]
-                    revPreWrite = (revPreWrite + 1) % revPreSize
-
-                    var rL = 0f
-                    var rR = 0f
-                    for (c in 0 until 4) {
-                        val bL = revCombL[c]; val iL = combIdxL[c]
-                        val oL = bL[iL]
-                        revLpL[c] = oL * (1f - damp) + revLpL[c] * damp
-                        bL[iL] = (inL * 0.25f + revLpL[c] * fb).coerceIn(-3f, 3f)
-                        combIdxL[c] = (iL + 1) % bL.size
-                        rL += oL
-
-                        val bR = revCombR[c]; val iR = combIdxR[c]
-                        val oR = bR[iR]
-                        revLpR[c] = oR * (1f - damp) + revLpR[c] * damp
-                        bR[iR] = (inR * 0.25f + revLpR[c] * fb).coerceIn(-3f, 3f)
-                        combIdxR[c] = (iR + 1) % bR.size
-                        rR += oR
+                val vvState = KobirV2Store.vintageVerb.current(KobirV2Store.AUX_REVERB_PLUGIN_ID)
+                if (!vvState.bypass) {
+                    auxVintageVerb.processBlock(revSendL, revSendR, n, vvState)
+                    for (i in 0 until n) {
+                        mixL[i] += revSendL[i] * revRetGain
+                        mixR[i] += revSendR[i] * revRetGain
                     }
-                    val mid = (rL + rR) * 0.5f
-                    val side = (rL - rR) * 0.5f * width
-                    mixL[i] += (mid + side) * 0.28f * revRetGain
-                    mixR[i] += (mid - side) * 0.28f * revRetGain
                 }
             }
 
-            // Shared Customizable AUX STEREO PING-PONG DELAY RETURN Bus
+            // Shared AUX DELAY Send Bus — powered by KOBIR H-DELAY (Stereo Analog/Digital)
             val dlyRetGain = masterFx.delayReturnGain.coerceIn(0f, 1f)
             if (dlyRetGain > 0.005f) {
-                val hpHz = masterFx.delayLowCutHz.coerceIn(40f, 1200f)
-                val lpHz = masterFx.delayHighCutHz.coerceIn(1200f, 14000f)
-                if (abs(hpHz - lastDlyHp) > 15f) {
-                    val c = Biquad.highPass(hpHz, sr, 0.707f)
-                    dlyHpL.copyCoefficientsFrom(c); dlyHpR.copyCoefficientsFrom(c); lastDlyHp = hpHz
-                }
-                val lpAlpha = (1f - exp((-2.0 * PI * lpHz / sr).toFloat())).coerceIn(0.05f, 0.99f)
-                val ms = if (masterFx.delayTempoSync) {
-                    (60000f / bpm.coerceIn(50f, 220f)) * 0.5f // synced 1/8 note echo
-                } else masterFx.delayTimeMs.coerceIn(40f, 1200f)
-                val dSmpL = ((ms * 0.001f) * sr).toInt().coerceIn(64, dlyBufSize - 2)
-                val dSmpR = (((if (masterFx.delayPingPong) ms else ms + 14f) * 0.001f) * sr).toInt().coerceIn(64, dlyBufSize - 2)
-                val fb = masterFx.delayFeedback.coerceIn(0f, 0.82f)
-                val pp = masterFx.delayPingPong
-
-                for (i in 0 until n) {
-                    val rIdxL = (dlyWrite - dSmpL + dlyBufSize) % dlyBufSize
-                    val rIdxR = (dlyWrite - dSmpR + dlyBufSize) % dlyBufSize
-                    val rawL = dlyHpL.process(dlyBufL[rIdxL])
-                    val rawR = dlyHpR.process(dlyBufR[rIdxR])
-                    dlyLpStateL += lpAlpha * (rawL - dlyLpStateL)
-                    dlyLpStateR += lpAlpha * (rawR - dlyLpStateR)
-                    val tapL = dlyLpStateL
-                    val tapR = dlyLpStateR
-                    val inL = dlySendL[i]
-                    val inR = dlySendR[i]
-                    if (pp) {
-                        val monoIn = (inL + inR) * 0.5f
-                        dlyBufL[dlyWrite] = (monoIn + tapR * fb).coerceIn(-3f, 3f)
-                        dlyBufR[dlyWrite] = (tapL * fb).coerceIn(-3f, 3f)
-                    } else {
-                        dlyBufL[dlyWrite] = (inL + tapL * fb).coerceIn(-3f, 3f)
-                        dlyBufR[dlyWrite] = (inR + tapR * fb).coerceIn(-3f, 3f)
+                val hdState = KobirV2Store.hDelay.current(KobirV2Store.AUX_DELAY_PLUGIN_ID)
+                if (!hdState.bypass) {
+                    auxHDelay.processBlock(dlySendL, dlySendR, n, hdState, bpm)
+                    for (i in 0 until n) {
+                        mixL[i] += dlySendL[i] * dlyRetGain
+                        mixR[i] += dlySendR[i] * dlyRetGain
                     }
-                    dlyWrite = (dlyWrite + 1) % dlyBufSize
-                    mixL[i] += tapL * dlyRetGain
-                    mixR[i] += tapR * dlyRetGain
                 }
             }
 
