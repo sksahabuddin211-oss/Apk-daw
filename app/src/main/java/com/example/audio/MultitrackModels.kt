@@ -79,6 +79,7 @@ enum class DawPluginType(
     LIMITER("True-Peak Limiter", "Limit", "Brickwall Lim", PluginCategory.DYNAMICS),
 
     // EQ & Tone
+    KOBIR_PRO_Q("Kobir Pro-Q", "Pro-Q", "24-Band Dyn/Lin EQ", PluginCategory.EQ_TONE),
     EQ_4("Kobir Pro EQ", "EQ", "4-Band Param", PluginCategory.EQ_TONE),
     KS_DYN_EQ("Dynamic EQ", "DynEQ", "Adaptive Dip", PluginCategory.EQ_TONE, PluginBundle.KS_BANDIL),
     KS_SOOTHE_EQ("Soothe Harshness", "Soothe", "Resonance Tamer", PluginCategory.EQ_TONE, PluginBundle.KS_BANDIL),

@@ -58,6 +58,11 @@ class TrackPluginChainState(private val sr: Float) {
             }
             val st = getSlotState(plugin.id, plugin.type)
             when (plugin.type) {
+                DawPluginType.KOBIR_PRO_Q -> {
+                    val gr = st.processKobirProQ(left, right, count, plugin.id, sr)
+                    lastPluginGrDb[plugin.id] = gr
+                    if (gr < worstGr) worstGr = gr
+                }
                 DawPluginType.EQ_4 -> st.processEq4(left, right, count, plugin, sr)
                 DawPluginType.REVERB -> st.processReverb(left, right, count, plugin, sr)
                 DawPluginType.DE_ESSER -> {
@@ -111,6 +116,26 @@ class TrackPluginChainState(private val sr: Float) {
 }
 
 private class PluginSlotState(val type: DawPluginType, sr: Float) {
+    // Flagship Kobir Pro-Q 24-band engine + pre-EQ spectrum scratch buffers (zero alloc on audio thread)
+    private val proQEngine = if (type == DawPluginType.KOBIR_PRO_Q) KobirProQEngine(sr.toDouble()) else null
+    private val proQPreL = if (type == DawPluginType.KOBIR_PRO_Q) FloatArray(1024) else FloatArray(0)
+    private val proQPreR = if (type == DawPluginType.KOBIR_PRO_Q) FloatArray(1024) else FloatArray(0)
+
+    fun processKobirProQ(left: FloatArray, right: FloatArray, count: Int, pluginId: Int, sr: Float): Float {
+        val eng = proQEngine ?: return 0f
+        eng.setSampleRate(sr.toDouble())
+        KobirProQStore.liveEngines[pluginId] = eng
+        val state = KobirProQStore.currentState(pluginId)
+        val take = count.coerceAtMost(proQPreL.size)
+        System.arraycopy(left, 0, proQPreL, 0, take)
+        System.arraycopy(right, 0, proQPreR, 0, take)
+        val gr = eng.processBlock(left, right, count, state)
+        if (state.analyzerMode != ProQAnalyzerMode.OFF && take > 0) {
+            KobirProQStore.spectrumFor(pluginId).pushSamples(proQPreL, proQPreR, left, right, take)
+        }
+        return gr
+    }
+
     // Kobir Pro EQ swept biquads
     private var lastHpf = -1f
     private var lastLowF = -1f

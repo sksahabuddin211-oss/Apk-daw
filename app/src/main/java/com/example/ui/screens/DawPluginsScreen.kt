@@ -68,6 +68,7 @@ import com.example.ui.components.KobirAutoPitchFace
 import com.example.ui.components.KobirDeEsserFace
 import com.example.ui.components.KobirProCompressorFace
 import com.example.ui.components.KobirProEqFace
+import com.example.ui.components.KobirProQFace
 import com.example.ui.components.KobirReverbFace
 import com.example.ui.components.KobirVocalAirFace
 import com.example.ui.components.KsBundlePluginFace
@@ -91,6 +92,7 @@ private fun vocalPluginAccent(type: DawPluginType): Color = when (type) {
     DawPluginType.KS_TRANSIENT -> Color(0xFF10B981)
     DawPluginType.KS_VOCAL_RIDER -> Color(0xFF4ADE80)
     DawPluginType.LIMITER -> LedRecordRed
+    DawPluginType.KOBIR_PRO_Q -> Color(0xFFF5B638)
     DawPluginType.EQ_4 -> Color(0xFF0A84FF)
     DawPluginType.KS_DYN_EQ -> Color(0xFF4BE3C1)
     DawPluginType.KS_SOOTHE_EQ -> Color(0xFF56CCF2)
@@ -312,6 +314,7 @@ fun DawPluginsScreen(daw: MultitrackDawController) {
                     val grDb = meters.pluginGrDb[focusedPlugin.id] ?: 0f
                     val outDb = meters.pluginOutDb[focusedPlugin.id] ?: -60f
                     when (focusedPlugin.type) {
+                        DawPluginType.KOBIR_PRO_Q -> KobirProQFace(pluginId = focusedPlugin.id)
                         DawPluginType.COMPRESSOR -> KobirProCompressorFace(
                             plugin = focusedPlugin,
                             grDb = grDb,
