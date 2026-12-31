@@ -53,29 +53,27 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.audio.DawBus
 import com.example.audio.DawFxPlugin
 import com.example.audio.DawLatencyMode
 import com.example.audio.DawMasterFx
 import com.example.audio.DawPluginType
 import com.example.audio.KobirReverbMode
-import com.example.audio.PluginBundle
 import com.example.audio.VocalChainPreset
 import com.example.ui.MultitrackDawController
 import com.example.ui.components.AePluginPickerDialog
 import com.example.ui.components.CompactPill
-import com.example.ui.components.GenericPluginHardwareFace
-import com.example.ui.components.KobirAutoPitchFace
-import com.example.ui.components.KobirDeEsserFace
-import com.example.ui.components.KobirProCompressorFace
-import com.example.ui.components.KobirProEqFace
+import com.example.ui.components.KobirClarityAiFace
+import com.example.ui.components.KobirFreshAirFace
+import com.example.ui.components.KobirHDelayFace
+import com.example.ui.components.KobirMasterLevelFace
+import com.example.ui.components.KobirProDsFace
 import com.example.ui.components.KobirProQFace
-import com.example.ui.components.KobirReverbFace
-import com.example.ui.components.KobirVocalAirFace
-import com.example.ui.components.KsBundlePluginFace
+import com.example.ui.components.KobirTubeCl1bFace
+import com.example.ui.components.KobirVintageVerbFace
 import com.example.ui.components.RotaryKnob
 import com.example.ui.components.formatAemClock
 import com.example.ui.theme.DawThemeStore
-import com.example.ui.theme.LedAmberWarn
 import com.example.ui.theme.LedGreenSafe
 import com.example.ui.theme.LedRecordRed
 import com.example.ui.theme.LocalDawTheme
@@ -85,33 +83,14 @@ import kotlin.math.roundToInt
 private val AeGoldLine = Color(0xFFDDA14A)
 
 private fun vocalPluginAccent(type: DawPluginType): Color = when (type) {
-    DawPluginType.GATE -> LedAmberWarn
-    DawPluginType.COMPRESSOR -> Color(0xFFFFD67A)
-    DawPluginType.KS_FET76 -> Color(0xFFFFCC66)
-    DawPluginType.KS_MULTIBAND -> Color(0xFF00E5FF)
-    DawPluginType.KS_TRANSIENT -> Color(0xFF10B981)
-    DawPluginType.KS_VOCAL_RIDER -> Color(0xFF4ADE80)
-    DawPluginType.LIMITER -> LedRecordRed
     DawPluginType.KOBIR_PRO_Q -> Color(0xFFF5B638)
-    DawPluginType.EQ_4 -> Color(0xFF0A84FF)
-    DawPluginType.KS_DYN_EQ -> Color(0xFF4BE3C1)
-    DawPluginType.KS_SOOTHE_EQ -> Color(0xFF56CCF2)
-    DawPluginType.AUTOTUNE -> Color(0xFF30D158)
-    DawPluginType.DE_ESSER -> Color(0xFFFF9F0A)
-    DawPluginType.EXCITER -> Color(0xFF70D7FF)
-    DawPluginType.KS_DOUBLER -> Color(0xFFFF6BA8)
-    DawPluginType.KS_VOX_STRIP -> Color(0xFF63E6BE)
-    DawPluginType.KS_DEREVERB -> Color(0xFF38BDF8)
-    DawPluginType.KS_DEHUM -> Color(0xFFF59E0B)
-    DawPluginType.KS_DECLICK -> Color(0xFFFB7185)
-    DawPluginType.KS_BREATH -> Color(0xFF2DD4BF)
-    DawPluginType.KS_FORMANT -> Color(0xFFC084FC)
-    DawPluginType.KS_TAPE_SAT -> Color(0xFFFFB057)
-    DawPluginType.KS_SOFT_CLIP -> Color(0xFFFF7A2E)
-    DawPluginType.REVERB -> Color(0xFF64D2FF)
-    DawPluginType.KS_SHIMMER -> Color(0xFFA855F7)
-    DawPluginType.DELAY -> Color(0xFF8E9AFF)
-    DawPluginType.KS_STEREO_WIDE -> Color(0xFF6CE5FF)
+    DawPluginType.KOBIR_PRO_DS -> Color(0xFFA3E635)
+    DawPluginType.KOBIR_CLARITY_AI -> Color(0xFFD946EF)
+    DawPluginType.KOBIR_TUBE_CL1B -> Color(0xFF38BDF8)
+    DawPluginType.KOBIR_FRESH_AIR -> Color(0xFF2DD4BF)
+    DawPluginType.KOBIR_VINTAGE_VERB -> Color(0xFFF97316)
+    DawPluginType.KOBIR_H_DELAY -> Color(0xFFFACC15)
+    DawPluginType.KOBIR_MASTER_LEVEL -> Color(0xFF4ADE80)
 }
 
 /**
@@ -132,22 +111,31 @@ private fun vocalPluginAccent(type: DawPluginType): Color = when (type) {
 @Composable
 fun DawPluginsScreen(daw: MultitrackDawController) {
     val tracks by daw.tracks.collectAsStateWithLifecycle()
+    val buses by daw.buses.collectAsStateWithLifecycle()
     val selectedTrackId by daw.selectedTrackId.collectAsStateWithLifecycle()
+    val selectedBusId by daw.selectedBusId.collectAsStateWithLifecycle()
     val focusedPluginId by daw.focusedPluginId.collectAsStateWithLifecycle()
     val masterFx by daw.masterFx.collectAsStateWithLifecycle()
     val lastUsed by daw.lastUsedPlugins.collectAsStateWithLifecycle()
     val isPlaying by daw.engine.isPlaying.collectAsStateWithLifecycle()
     val positionMs by daw.engine.positionMs.collectAsStateWithLifecycle()
     val latencyMode by daw.engine.latencyMode.collectAsStateWithLifecycle()
-    val meters by daw.engine.meters.collectAsStateWithLifecycle()
 
     val theme = LocalDawTheme.current
     var pickerSlotIndex by remember { mutableStateOf<Int?>(null) }
     var showMasterBus by remember { mutableStateOf(false) }
+    var editingBus by remember { mutableStateOf(selectedBusId != null && selectedTrackId == null) }
     var fullscreenOpen by remember { mutableStateOf(false) }
 
     val selectedTrack = tracks.firstOrNull { it.id == selectedTrackId } ?: tracks.firstOrNull()
-    val slots = selectedTrack?.fxSlotsArray() ?: List(10) { null }
+    val selectedBus: DawBus? = buses.firstOrNull { it.id == selectedBusId } ?: buses.firstOrNull()
+    val activeBus = editingBus && selectedBus != null
+    val activeLabel = if (activeBus) selectedBus!!.name else selectedTrack?.name ?: "NO TRACK"
+    val slots = when {
+        activeBus -> selectedBus!!.fxSlotsArray()
+        selectedTrack != null -> selectedTrack.fxSlotsArray()
+        else -> List(10) { null }
+    }
     val filledSlotIndices = remember(slots) { slots.mapIndexedNotNull { i, p -> if (p != null) i else null } }
     val focusedPlugin: DawFxPlugin? = remember(slots, focusedPluginId) {
         if (focusedPluginId != null) slots.firstOrNull { it?.id == focusedPluginId }
@@ -167,7 +155,7 @@ fun DawPluginsScreen(daw: MultitrackDawController) {
         }
     }
 
-    if (fullscreenOpen && (showMasterBus || (selectedTrack != null && focusedPlugin != null))) {
+    if (fullscreenOpen && (showMasterBus || ((activeBus || selectedTrack != null) && focusedPlugin != null))) {
         // =========================================================================
         // MODE 2: FULL-SCREEN ZERO-SCROLL PLUGIN EDITOR (Only this plugin fills screen)
         // =========================================================================
@@ -216,9 +204,8 @@ fun DawPluginsScreen(daw: MultitrackDawController) {
                         color = theme.textBright,
                         letterSpacing = 0.8.sp
                     )
-                } else if (focusedPlugin != null && selectedTrack != null) {
+                } else if (focusedPlugin != null && (activeBus || selectedTrack != null)) {
                     val accent = vocalPluginAccent(focusedPlugin.type)
-                    // Slot indicator pill
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
@@ -227,7 +214,7 @@ fun DawPluginsScreen(daw: MultitrackDawController) {
                             .padding(horizontal = 7.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            text = "S${focusedSlotIdx + 1} • ${focusedPlugin.type.shortCode.uppercase()}",
+                            text = "${activeLabel.take(8)} S${focusedSlotIdx + 1} • ${focusedPlugin.type.shortCode.uppercase()}",
                             fontFamily = MonoFontFamily,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
@@ -235,7 +222,6 @@ fun DawPluginsScreen(daw: MultitrackDawController) {
                         )
                     }
 
-                    // Prev / Next filled slot hoppers
                     if (filledSlotIndices.size > 1) {
                         val posInFilled = filledSlotIndices.indexOf(focusedSlotIdx).coerceAtLeast(0)
                         FsIconKey(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Prev Plugin", theme.textBright) {
@@ -248,23 +234,22 @@ fun DawPluginsScreen(daw: MultitrackDawController) {
                         }
                     }
 
-                    // Bypass / Active
                     AeToolBtn(
                         icon = if (focusedPlugin.enabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
                         label = if (focusedPlugin.enabled) "Active" else "Muted",
                         tint = if (focusedPlugin.enabled) LedGreenSafe else LedRecordRed
                     ) {
-                        daw.togglePluginEnabled(selectedTrack.id, focusedPlugin.id)
+                        if (activeBus) daw.toggleBusPluginEnabled(selectedBus!!.id, focusedPlugin.id)
+                        else daw.togglePluginEnabled(selectedTrack!!.id, focusedPlugin.id)
                     }
 
-                    // Change / Swap plugin in this slot
                     AeToolBtn(Icons.Rounded.SwapHoriz, "Change", theme.accentSoft) {
                         if (focusedSlotIdx >= 0) pickerSlotIndex = focusedSlotIdx
                     }
 
-                    // Remove plugin and return to 10-slot rack
                     AeToolBtn(Icons.Rounded.Close, "Remove", AeGoldLine) {
-                        daw.removePluginFromTrack(selectedTrack.id, focusedPlugin.id)
+                        if (activeBus) daw.removePluginFromBus(selectedBus!!.id, focusedPlugin.id)
+                        else daw.removePluginFromTrack(selectedTrack!!.id, focusedPlugin.id)
                         fullscreenOpen = false
                     }
                 }
@@ -310,53 +295,16 @@ fun DawPluginsScreen(daw: MultitrackDawController) {
                         masterFx = masterFx,
                         onUpdateMasterFx = { fn -> daw.setMasterFx(fn) }
                     )
-                } else if (selectedTrack != null && focusedPlugin != null) {
-                    val grDb = meters.pluginGrDb[focusedPlugin.id] ?: 0f
-                    val outDb = meters.pluginOutDb[focusedPlugin.id] ?: -60f
+                } else if (focusedPlugin != null && (activeBus || selectedTrack != null)) {
                     when (focusedPlugin.type) {
                         DawPluginType.KOBIR_PRO_Q -> KobirProQFace(pluginId = focusedPlugin.id)
-                        DawPluginType.COMPRESSOR -> KobirProCompressorFace(
-                            plugin = focusedPlugin,
-                            grDb = grDb,
-                            outDb = outDb,
-                            onUpdate = { fn -> daw.updatePlugin(selectedTrack.id, focusedPlugin.id, fn) }
-                        )
-                        DawPluginType.EQ_4 -> KobirProEqFace(
-                            plugin = focusedPlugin,
-                            onUpdate = { fn -> daw.updatePlugin(selectedTrack.id, focusedPlugin.id, fn) }
-                        )
-                        DawPluginType.REVERB -> KobirReverbFace(
-                            plugin = focusedPlugin,
-                            onUpdate = { fn -> daw.updatePlugin(selectedTrack.id, focusedPlugin.id, fn) }
-                        )
-                        DawPluginType.DE_ESSER -> KobirDeEsserFace(
-                            plugin = focusedPlugin,
-                            grDb = grDb,
-                            onUpdate = { fn -> daw.updatePlugin(selectedTrack.id, focusedPlugin.id, fn) }
-                        )
-                        DawPluginType.EXCITER -> KobirVocalAirFace(
-                            plugin = focusedPlugin,
-                            onUpdate = { fn -> daw.updatePlugin(selectedTrack.id, focusedPlugin.id, fn) }
-                        )
-                        DawPluginType.AUTOTUNE -> KobirAutoPitchFace(
-                            plugin = focusedPlugin,
-                            onUpdate = { fn -> daw.updatePlugin(selectedTrack.id, focusedPlugin.id, fn) }
-                        )
-                        else -> if (focusedPlugin.type.bundle == PluginBundle.KS_BANDIL) {
-                            KsBundlePluginFace(
-                                plugin = focusedPlugin,
-                                grDb = grDb,
-                                outDb = outDb,
-                                onUpdate = { fn -> daw.updatePlugin(selectedTrack.id, focusedPlugin.id, fn) }
-                            )
-                        } else {
-                            GenericPluginHardwareFace(
-                                plugin = focusedPlugin,
-                                grDb = grDb,
-                                accent = vocalPluginAccent(focusedPlugin.type),
-                                onUpdate = { fn -> daw.updatePlugin(selectedTrack.id, focusedPlugin.id, fn) }
-                            )
-                        }
+                        DawPluginType.KOBIR_PRO_DS -> KobirProDsFace(pluginId = focusedPlugin.id)
+                        DawPluginType.KOBIR_CLARITY_AI -> KobirClarityAiFace(pluginId = focusedPlugin.id)
+                        DawPluginType.KOBIR_TUBE_CL1B -> KobirTubeCl1bFace(pluginId = focusedPlugin.id)
+                        DawPluginType.KOBIR_FRESH_AIR -> KobirFreshAirFace(pluginId = focusedPlugin.id)
+                        DawPluginType.KOBIR_VINTAGE_VERB -> KobirVintageVerbFace(pluginId = focusedPlugin.id)
+                        DawPluginType.KOBIR_H_DELAY -> KobirHDelayFace(pluginId = focusedPlugin.id)
+                        DawPluginType.KOBIR_MASTER_LEVEL -> KobirMasterLevelFace(pluginId = focusedPlugin.id)
                     }
                 }
             }
@@ -398,11 +346,11 @@ fun DawPluginsScreen(daw: MultitrackDawController) {
                     }
 
                     Text(
-                        text = selectedTrack?.name ?: "NO TRACK",
+                        text = activeLabel,
                         fontFamily = MonoFontFamily,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
-                        color = theme.textBright,
+                        color = if (activeBus) Color(0xFF38BDF8) else theme.textBright,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 2.dp)
@@ -496,18 +444,35 @@ fun DawPluginsScreen(daw: MultitrackDawController) {
                         letterSpacing = 1.sp
                     )
                     tracks.forEach { t ->
-                        val active = t.id == selectedTrack?.id
+                        val active = !editingBus && t.id == selectedTrack?.id
                         CompactPill(t.name.take(12), true, if (active) AeGoldLine else theme.textDim) {
+                            editingBus = false
                             daw.selectTrack(t.id)
                             val firstSlot = t.fxSlotsArray().firstOrNull { it != null }
                             daw.focusPlugin(firstSlot?.id)
                         }
                     }
-                    CompactPill("AUX BUS", true, Color(0xFF8E9AFF)) {
+                    buses.forEach { b ->
+                        val active = editingBus && b.id == selectedBus?.id
+                        CompactPill(b.name.take(10), true, if (active) Color(0xFF38BDF8) else Color(0xFF60A5FA).copy(alpha = 0.65f)) {
+                            editingBus = true
+                            daw.selectBus(b.id)
+                            val firstSlot = b.fxSlotsArray().firstOrNull { it != null }
+                            daw.focusPlugin(firstSlot?.id)
+                        }
+                    }
+                    CompactPill("+ BUS", true, Color(0xFF4ADE80)) {
+                        val created = daw.addBus()
+                        if (created != null) {
+                            editingBus = true
+                            daw.focusPlugin(null)
+                        }
+                    }
+                    CompactPill("AUX", true, Color(0xFF8E9AFF)) {
                         showMasterBus = true
                         fullscreenOpen = true
                     }
-                    CompactPill("MASTERING", true, Color(0xFFFFD066)) {
+                    CompactPill("MSTR", true, Color(0xFFFFD066)) {
                         daw.openMasteringScreen()
                     }
                     CompactPill(theme.mode.shortBadge, true, theme.accentSoft) {
@@ -524,9 +489,9 @@ fun DawPluginsScreen(daw: MultitrackDawController) {
                         .padding(horizontal = 14.dp, vertical = 14.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (selectedTrack == null) {
+                    if (!activeBus && selectedTrack == null) {
                         Text(
-                            text = "Add a track on the DAW Timeline to load Vocal FX",
+                            text = "Add a track or tap + BUS to load flagship FX plugins",
                             fontFamily = MonoFontFamily,
                             fontSize = 11.sp,
                             color = theme.textDim
@@ -536,7 +501,6 @@ fun DawPluginsScreen(daw: MultitrackDawController) {
                             modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.SpaceEvenly
                         ) {
-                            // Header + 1-Tap Pro Vocal Chain Presets
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -545,29 +509,32 @@ fun DawPluginsScreen(daw: MultitrackDawController) {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "${selectedTrack.name.uppercase()} • ${filledSlotIndices.size}/10",
+                                    text = "${activeLabel.uppercase()} • ${filledSlotIndices.size}/10",
                                     fontFamily = MonoFontFamily,
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = theme.textMid,
+                                    color = if (activeBus) Color(0xFF38BDF8) else theme.textMid,
                                     letterSpacing = 0.8.sp,
                                     modifier = Modifier.padding(end = 6.dp)
                                 )
-                                Text(
-                                    text = "CHAIN:",
-                                    fontFamily = MonoFontFamily,
-                                    fontSize = 8.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = AeGoldLine
-                                )
-                                VocalChainPreset.entries.forEach { preset ->
-                                    CompactPill(preset.label, true, theme.accentSoft) {
-                                        daw.applyVocalChainPreset(selectedTrack.id, preset)
+                                if (!activeBus && selectedTrack != null) {
+                                    Text(
+                                        text = "CHAIN:",
+                                        fontFamily = MonoFontFamily,
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AeGoldLine
+                                    )
+                                    VocalChainPreset.entries.forEach { preset ->
+                                        CompactPill(preset.label, true, theme.accentSoft) {
+                                            daw.applyVocalChainPreset(selectedTrack.id, preset)
+                                        }
                                     }
                                 }
                                 if (filledSlotIndices.isNotEmpty()) {
                                     CompactPill("CLEAR", true, LedRecordRed) {
-                                        daw.clearTrackPlugins(selectedTrack.id)
+                                        if (activeBus) daw.clearBusPlugins(selectedBus!!.id)
+                                        else daw.clearTrackPlugins(selectedTrack!!.id)
                                     }
                                 }
                             }
@@ -642,12 +609,17 @@ fun DawPluginsScreen(daw: MultitrackDawController) {
 
     // Two-Column Audio Evolution Effects Picker Dialog (Zero photo cards!)
     val targetSlot = pickerSlotIndex
-    if (targetSlot != null && selectedTrack != null) {
+    if (targetSlot != null && (activeBus || selectedTrack != null)) {
         AePluginPickerDialog(
             slotIndex = targetSlot,
             lastUsed = lastUsed,
+            targetLabel = "$activeLabel • Slot ${targetSlot + 1}",
             onSelect = { type ->
-                daw.addPluginToTrackSlot(selectedTrack.id, targetSlot, type, openFace = true)
+                if (activeBus) {
+                    daw.addPluginToBusSlot(selectedBus!!.id, targetSlot, type, openFace = true)
+                } else {
+                    daw.addPluginToTrackSlot(selectedTrack!!.id, targetSlot, type, openFace = true)
+                }
                 pickerSlotIndex = null
                 showMasterBus = false
                 fullscreenOpen = true

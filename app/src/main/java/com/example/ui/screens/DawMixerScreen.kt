@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.audio.DawBus
 import com.example.audio.DawLatencyMode
 import com.example.audio.DawMasterFx
 import com.example.audio.DawTrack
@@ -94,6 +95,7 @@ private enum class AuxEditorSheet { NONE, REVERB, DELAY }
 @Composable
 fun DawMixerScreen(daw: MultitrackDawController) {
     val tracks by daw.tracks.collectAsStateWithLifecycle()
+    val buses by daw.buses.collectAsStateWithLifecycle()
     val masterGainDb by daw.masterGainDb.collectAsStateWithLifecycle()
     val masterFx by daw.masterFx.collectAsStateWithLifecycle()
     val meters by daw.engine.meters.collectAsStateWithLifecycle()
@@ -270,6 +272,7 @@ fun DawMixerScreen(daw: MultitrackDawController) {
                 val gr = meters.trackGrDb[t.id] ?: 0f
                 ConsoleChannelStrip(
                     track = t,
+                    buses = buses,
                     accent = accent,
                     peakDbL = if (t.muted) -60f else pL,
                     peakDbR = if (t.muted) -60f else pR,
@@ -278,28 +281,91 @@ fun DawMixerScreen(daw: MultitrackDawController) {
                     onPan = { p -> daw.updateTrack(t.id) { it.copy(pan = p) } },
                     onRevSend = { s -> daw.setTrackReverbSend(t.id, s) },
                     onDlySend = { s -> daw.setTrackDelaySend(t.id, s) },
+                    onCycleOutputBus = {
+                        val options = listOf<Int?>(null) + buses.map { it.id }
+                        val idx = options.indexOf(t.outputBusId).coerceAtLeast(0)
+                        daw.setTrackOutputBus(t.id, options[(idx + 1) % options.size])
+                    },
+                    onToggleBusSend = { bId ->
+                        val cur = t.busSends[bId] ?: 0f
+                        val next = when {
+                            cur < 0.05f -> 0.5f
+                            cur < 0.8f -> 1.0f
+                            else -> 0f
+                        }
+                        daw.setTrackBusSend(t.id, bId, next)
+                    },
                     onToggleMute = { daw.updateTrack(t.id) { it.copy(muted = !it.muted) } },
                     onToggleSolo = { daw.updateTrack(t.id) { it.copy(solo = !it.solo) } },
                     onToggleArm = { daw.toggleTrackArm(t.id) },
-                    onOpenFx = { daw.openPluginsScreen(t.id) }
+                    onOpenFx = {
+                        daw.selectBus(null)
+                        daw.openPluginsScreen(t.id)
+                    }
                 )
             }
 
-            // Slim Add Track Slot
+            // Custom User Bus Channel Strips (each has its own 10-slot flagship plugin rack!)
+            buses.forEach { b ->
+                val bAccent = regionColor(b.colorIndex)
+                val bL = if (b.muted) -60f else (meters.busPeakL[b.id] ?: -60f)
+                val bR = if (b.muted) -60f else (meters.busPeakR[b.id] ?: -60f)
+                val bGr = meters.busGrDb[b.id] ?: 0f
+                CustomBusChannelStrip(
+                    bus = b,
+                    accent = bAccent,
+                    peakDbL = bL,
+                    peakDbR = bR,
+                    grDb = bGr,
+                    onGain = { db -> daw.updateBus(b.id) { it.copy(gainDb = db) } },
+                    onPan = { p -> daw.updateBus(b.id) { it.copy(pan = p) } },
+                    onToggleMute = { daw.updateBus(b.id) { it.copy(muted = !it.muted) } },
+                    onToggleSolo = { daw.updateBus(b.id) { it.copy(solo = !it.solo) } },
+                    onOpenFx = {
+                        daw.selectBus(b.id)
+                        daw.openPluginsScreen(trackId = null, pluginId = b.fxPlugins.firstOrNull()?.id)
+                    },
+                    onDelete = { daw.removeBus(b.id) }
+                )
+            }
+
+            // Slim Add Track + Add Custom Bus Column
             Column(
                 modifier = Modifier
-                    .width(52.dp)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF1A1D22))
-                    .border(1.dp, MetallicBorderSoft, RoundedCornerShape(10.dp))
-                    .clickable { daw.addEmptyTrack() },
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .width(58.dp)
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Icon(Icons.Rounded.Add, "Add Track", tint = CyanStudio, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.height(4.dp))
-                Text("TRK", fontFamily = MonoFontFamily, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = CyanStudio)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF1A1D22))
+                        .border(1.dp, MetallicBorderSoft, RoundedCornerShape(10.dp))
+                        .clickable { daw.addEmptyTrack() },
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(Icons.Rounded.Add, "Add Track", tint = CyanStudio, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.height(3.dp))
+                    Text("TRK", fontFamily = MonoFontFamily, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = CyanStudio)
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF13222A))
+                        .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                        .clickable { daw.addBus() },
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(Icons.Rounded.Add, "Add Custom Bus", tint = Color(0xFF38BDF8), modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.height(3.dp))
+                    Text("BUS", fontFamily = MonoFontFamily, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8))
+                }
             }
 
             // Dedicated Customizable AUX REVERB RETURN Bus Strip
@@ -465,6 +531,7 @@ fun DawMixerScreen(daw: MultitrackDawController) {
 @Composable
 private fun ConsoleChannelStrip(
     track: DawTrack,
+    buses: List<DawBus>,
     accent: Color,
     peakDbL: Float,
     peakDbR: Float,
@@ -473,6 +540,8 @@ private fun ConsoleChannelStrip(
     onPan: (Float) -> Unit,
     onRevSend: (Float) -> Unit,
     onDlySend: (Float) -> Unit,
+    onCycleOutputBus: () -> Unit,
+    onToggleBusSend: (Int) -> Unit,
     onToggleMute: () -> Unit,
     onToggleSolo: () -> Unit,
     onToggleArm: () -> Unit,
@@ -521,6 +590,55 @@ private fun ConsoleChannelStrip(
             Icon(Icons.Rounded.Equalizer, "FX", tint = if (fxCount > 0) CyanStudioSoft else BrushedSilverDim, modifier = Modifier.size(12.dp))
             Spacer(Modifier.width(3.dp))
             Text(if (fxCount > 0) "FX ($fxCount)" else "FX", fontFamily = MonoFontFamily, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = if (fxCount > 0) CyanStudioSoft else BrushedSilverDim)
+        }
+
+        // Direct Output Routing Selector (Master <-> Custom Buses!)
+        if (buses.isNotEmpty()) {
+            val outName = track.outputBusId?.let { id -> buses.firstOrNull { it.id == id }?.name } ?: "MASTER"
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (track.outputBusId != null) Color(0xFF0E2936) else StudioRackWell)
+                    .border(0.7.dp, if (track.outputBusId != null) Color(0xFF38BDF8) else MetallicBorderSoft, RoundedCornerShape(4.dp))
+                    .clickable(onClick = onCycleOutputBus)
+                    .padding(vertical = 2.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "OUT:${outName.take(7)}",
+                    fontFamily = MonoFontFamily,
+                    fontSize = 6.8.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (track.outputBusId != null) Color(0xFF7DD3FC) else BrushedSilverDim,
+                    maxLines = 1
+                )
+            }
+            // Per-bus Aux Send quick-toggle pills (0% -> 50% -> 100%)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                buses.forEach { b ->
+                    val sAmt = track.busSends[b.id] ?: 0f
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(if (sAmt > 0.05f) Color(0xFF38BDF8).copy(alpha = 0.28f) else StudioRackWell)
+                            .border(0.6.dp, if (sAmt > 0.05f) Color(0xFF38BDF8) else MetallicBorderSoft, RoundedCornerShape(3.dp))
+                            .clickable { onToggleBusSend(b.id) }
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = if (sAmt > 0.05f) "${b.name.take(3)}:${(sAmt * 100).roundToInt()}" else b.name.take(4),
+                            fontFamily = MonoFontFamily,
+                            fontSize = 6.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (sAmt > 0.05f) Color(0xFFE0F2FE) else BrushedSilverDim
+                        )
+                    }
+                }
+            }
         }
 
         // Dual Aux Sends (REV & DLY) + Pan Knob
@@ -596,6 +714,108 @@ private fun ConsoleChannelStrip(
             fontSize = 9.sp,
             fontWeight = FontWeight.Bold,
             color = BrushedSilverBright
+        )
+    }
+}
+
+@Composable
+private fun CustomBusChannelStrip(
+    bus: DawBus,
+    accent: Color,
+    peakDbL: Float,
+    peakDbR: Float,
+    grDb: Float,
+    onGain: (Float) -> Unit,
+    onPan: (Float) -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleSolo: () -> Unit,
+    onOpenFx: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val fxCount = bus.activePluginCount
+    Column(
+        modifier = Modifier
+            .width(106.dp)
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Brush.verticalGradient(listOf(Color(0xFF132631), Color(0xFF0E1A22))))
+            .border(1.3.dp, Color(0xFF38BDF8).copy(alpha = 0.78f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 6.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("BUS", fontFamily = MonoFontFamily, fontSize = 7.sp, fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8))
+            Icon(Icons.Rounded.Close, "Delete Bus", tint = BrushedSilverDim, modifier = Modifier.size(13.dp).clickable(onClick = onDelete))
+        }
+        Text(
+            text = bus.name,
+            fontFamily = MonoFontFamily,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color(0xFFE0F2FE),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(5.dp))
+                .background(if (fxCount > 0) Color(0xFF38BDF8).copy(alpha = 0.25f) else StudioRackWell)
+                .border(0.8.dp, Color(0xFF38BDF8), RoundedCornerShape(5.dp))
+                .clickable(onClick = onOpenFx)
+                .padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Rounded.Equalizer, "Bus FX", tint = Color(0xFF7DD3FC), modifier = Modifier.size(12.dp))
+            Spacer(Modifier.width(3.dp))
+            Text(if (fxCount > 0) "FX ($fxCount)" else "FX +", fontFamily = MonoFontFamily, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = Color(0xFF7DD3FC))
+        }
+        RotaryKnob(
+            "PAN",
+            bus.pan,
+            -1f..1f,
+            when { bus.pan < -0.05f -> "L${(-bus.pan * 100).roundToInt()}"; bus.pan > 0.05f -> "R${(bus.pan * 100).roundToInt()}"; else -> "C" },
+            onPan,
+            defaultValue = 0f,
+            accentColor = accent,
+            size = 34.dp,
+            bipolar = true
+        )
+        Box(modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFF0A1014))) {
+            val grNorm = ((-grDb).coerceIn(0f, 18f) / 18f)
+            if (grNorm > 0.01f) {
+                Box(modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().fillMaxWidth(grNorm).background(LedRecordRed))
+            }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            StripLedToggle("M", bus.muted, LedAmberWarn, Modifier.weight(1f), onToggleMute)
+            StripLedToggle("S", bus.solo, LedGreenSafe, Modifier.weight(1f), onToggleSolo)
+        }
+        Row(modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            ProVerticalFader(
+                value = bus.gainDb,
+                valueRange = -36f..12f,
+                accentColor = Color(0xFF38BDF8),
+                defaultValue = 0f,
+                onValueChange = onGain,
+                modifier = Modifier.weight(1f).fillMaxHeight()
+            )
+            DualLedLadderMeter(
+                peakDbL = peakDbL,
+                peakDbR = peakDbR,
+                stereo = true,
+                segments = 20,
+                modifier = Modifier.width(16.dp).fillMaxHeight().padding(vertical = 12.dp)
+            )
+        }
+        Text(
+            text = "${if (bus.gainDb > 0f) "+" else ""}${"%.1f".format(bus.gainDb)} dB",
+            fontFamily = MonoFontFamily,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color(0xFFE0F2FE)
         )
     }
 }

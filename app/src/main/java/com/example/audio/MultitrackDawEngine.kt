@@ -41,6 +41,7 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
     private var track: AudioTrack? = null
 
     private val tracksRef = AtomicReference<List<DawTrack>>(emptyList())
+    private val busesRef = AtomicReference<List<DawBus>>(emptyList())
     private val masterGainDbRef = AtomicReference(0f)
     private val masterFxRef = AtomicReference(DawMasterFx())
     private val bpmRef = AtomicReference(120f)
@@ -81,6 +82,10 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
         }
         maxEndMsRef.set(max(maxEnd, 4000L))
         _totalDurationMs.value = max(maxEnd + 2000L, 16000L)
+    }
+
+    fun updateBuses(buses: List<DawBus>) {
+        busesRef.set(buses.take(MAX_CUSTOM_BUSES))
     }
 
     fun setMasterGainDb(db: Float) {
@@ -216,6 +221,7 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
 
                     val meterOut = state.processBlock(
                         tracks = tracks,
+                        buses = busesRef.get(),
                         mutedOverrideIds = mutedTrackIds,
                         startFrame = frame,
                         frameCount = chunk,
@@ -297,11 +303,19 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                             _meters.value.masterSpectrumBins
                         }
 
+                        val busPeakLCopy = HashMap<Int, Float>(meterOut.busPeakL.size)
+                        for ((k, v) in meterOut.busPeakL) busPeakLCopy[k] = toDb(v)
+                        val busPeakRCopy = HashMap<Int, Float>(meterOut.busPeakR.size)
+                        for ((k, v) in meterOut.busPeakR) busPeakRCopy[k] = toDb(v)
+
                         _meters.value = DawMeterSnapshot(
                             trackVuDb = vuCopy,
                             trackPeakL = peakLCopy,
                             trackPeakR = peakRCopy,
                             trackGrDb = HashMap(meterOut.trackGrDb),
+                            busPeakL = busPeakLCopy,
+                            busPeakR = busPeakRCopy,
+                            busGrDb = HashMap(meterOut.busGrDb),
                             pluginGrDb = HashMap(meterOut.pluginGrDb),
                             pluginOutDb = HashMap(meterOut.pluginOutDb),
                             masterPeakL = toDb(meterOut.masterPeakL),
@@ -372,7 +386,8 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
             masterGainDb: Float = 0f,
             targetSampleRate: Int = 48000,
             masterFx: DawMasterFx = DawMasterFx(),
-            bpm: Float = 120f
+            bpm: Float = 120f,
+            buses: List<DawBus> = emptyList()
         ): WavData {
             val endMs = (tracks.flatMap { it.clips }.maxOfOrNull { it.endMs } ?: 0L).coerceAtLeast(100L)
             val totalFrames = ((endMs * targetSampleRate) / 1000L).toInt().coerceAtLeast(1)
@@ -384,6 +399,7 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                 val count = min(1024, totalFrames - frame)
                 state.processBlock(
                     tracks = tracks,
+                    buses = buses,
                     mutedOverrideIds = emptySet(),
                     startFrame = frame.toLong(),
                     frameCount = count,
@@ -405,6 +421,9 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
         val trackPeakL: Map<Int, Float>,
         val trackPeakR: Map<Int, Float>,
         val trackGrDb: Map<Int, Float>,
+        val busPeakL: Map<Int, Float>,
+        val busPeakR: Map<Int, Float>,
+        val busGrDb: Map<Int, Float>,
         val pluginGrDb: Map<Int, Float>,
         val pluginOutDb: Map<Int, Float>,
         val masterPeakL: Float,
@@ -415,7 +434,19 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
 
     private class MultitrackMixerState(private val sr: Float) {
         private val trackFxChains = mutableMapOf<Int, TrackPluginChainState>()
-        private val masterFxChain = TrackPluginChainState(sr)
+        private val busFxChains = mutableMapOf<Int, TrackPluginChainState>()
+        private val busBuffersL = Array(MAX_CUSTOM_BUSES) { FloatArray(2048) }
+        private val busBuffersR = Array(MAX_CUSTOM_BUSES) { FloatArray(2048) }
+        private val busSlotById = HashMap<Int, Int>(MAX_CUSTOM_BUSES)
+
+        // Lightweight inline Master Bus DSP (replaces old removed EQ_4/KS_* master calls)
+        private val mHpfL = DoubleBiquad(); private val mHpfR = DoubleBiquad()
+        private val mLowL = DoubleBiquad(); private val mLowR = DoubleBiquad()
+        private val mMidL = DoubleBiquad(); private val mMidR = DoubleBiquad()
+        private val mHighL = DoubleBiquad(); private val mHighR = DoubleBiquad()
+        private var lastMHpf = -1f; private var lastMLow = Float.NaN; private var lastMMid = Float.NaN; private var lastMHigh = Float.NaN
+        private var mCompEnv = 0.0
+        private var mCompGain = 1.0
 
         // Shared AUX Reverb Send Bus (Pre-delay + Low Cut + 4 Stereo Damped Combs + Stereo Width)
         private val revPreSize = (sr * 0.18f).toInt().coerceAtLeast(256)
@@ -458,12 +489,15 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
         private val trackPeakL = HashMap<Int, Float>(16)
         private val trackPeakR = HashMap<Int, Float>(16)
         private val trackGrDb = HashMap<Int, Float>(16)
+        private val busPeakL = HashMap<Int, Float>(MAX_CUSTOM_BUSES)
+        private val busPeakR = HashMap<Int, Float>(MAX_CUSTOM_BUSES)
+        private val busGrDb = HashMap<Int, Float>(MAX_CUSTOM_BUSES)
         private val pluginGrDb = HashMap<Int, Float>(32)
         private val pluginOutDb = HashMap<Int, Float>(32)
-        private val masterPluginsScratch = ArrayList<DawFxPlugin>(4)
 
         fun processBlock(
             tracks: List<DawTrack>,
+            buses: List<DawBus> = emptyList(),
             mutedOverrideIds: Set<Int>,
             startFrame: Long,
             frameCount: Int,
@@ -484,11 +518,25 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
             trackPeakL.clear()
             trackPeakR.clear()
             trackGrDb.clear()
+            busPeakL.clear()
+            busPeakR.clear()
+            busGrDb.clear()
             pluginGrDb.clear()
             pluginOutDb.clear()
 
+            // Clear reusable custom bus input buffers & map busId -> buffer index
+            busSlotById.clear()
+            val activeBusCount = min(buses.size, MAX_CUSTOM_BUSES)
+            for (bi in 0 until activeBusCount) {
+                busBuffersL[bi].fill(0f, 0, n)
+                busBuffersR[bi].fill(0f, 0, n)
+                busSlotById[buses[bi].id] = bi
+            }
+
             var anySolo = false
             for (i in 0 until tracks.size) if (tracks[i].solo) { anySolo = true; break }
+            var anyBusSolo = false
+            for (i in 0 until activeBusCount) if (buses[i].solo) { anyBusSolo = true; break }
 
             for (t in tracks) {
                 val audible = !t.muted && t.id !in mutedOverrideIds && (!anySolo || t.solo)
@@ -582,15 +630,43 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                 val revAmt = max(t.reverbSend, t.fx.reverbSend).coerceIn(0f, 1f)
                 val dlyAmt = t.delaySend.coerceIn(0f, 1f)
                 val hasAuto = t.automationPoints.isNotEmpty()
+                val directBusSlot = t.outputBusId?.let { busSlotById[it] }
+                val hasBusSends = t.busSends.isNotEmpty() && activeBusCount > 0
                 for (i in 0 until n) {
                     val autoG = if (hasAuto) {
                         val posMs = ((startFrame + i) * 1000f) / sr
                         DspEngine.dbToLinear(evalAutomationDb(t.automationPoints, posMs, sr))
                     } else 1f
-                    val outL = scratchL[i] * tGain * panL * autoG
-                    val outR = scratchR[i] * tGain * panR * autoG
-                    mixL[i] += outL
-                    mixR[i] += outR
+                    val preL = scratchL[i]
+                    val preR = scratchR[i]
+                    val outL = preL * tGain * panL * autoG
+                    val outR = preR * tGain * panR * autoG
+
+                    // Flexible direct output routing: Master Stereo Out OR target custom Bus!
+                    if (directBusSlot != null) {
+                        busBuffersL[directBusSlot][i] += outL
+                        busBuffersR[directBusSlot][i] += outR
+                    } else {
+                        mixL[i] += outL
+                        mixR[i] += outR
+                    }
+
+                    // Per-bus Aux Sends (supports Pre-Fader OR Post-Fader!)
+                    if (hasBusSends) {
+                        for ((bId, sendAmt) in t.busSends) {
+                            if (sendAmt <= 0.005f) continue
+                            val bSlot = busSlotById[bId] ?: continue
+                            val s = sendAmt.coerceIn(0f, 1f)
+                            if (bId in t.busPreFader) {
+                                busBuffersL[bSlot][i] += preL * s
+                                busBuffersR[bSlot][i] += preR * s
+                            } else {
+                                busBuffersL[bSlot][i] += outL * s
+                                busBuffersR[bSlot][i] += outR * s
+                            }
+                        }
+                    }
+
                     if (revAmt > 0.005f) {
                         revSendL[i] += outL * revAmt
                         revSendR[i] += outR * revAmt
@@ -607,6 +683,50 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                 trackPeakL[t.id] = tPeakL
                 trackPeakR[t.id] = tPeakR
                 trackPeaks[t.id] = max(tPeakL, tPeakR)
+            }
+
+            // === Process Every Custom User Bus (Full 10-slot flagship plugin chain + Fader/Pan/M/S!) ===
+            for (bi in 0 until activeBusCount) {
+                val bus = buses[bi]
+                val bAudible = !bus.muted && (!anyBusSolo || bus.solo)
+                if (!bAudible) {
+                    busPeakL[bus.id] = 0f
+                    busPeakR[bus.id] = 0f
+                    busGrDb[bus.id] = 0f
+                    continue
+                }
+                val bL = busBuffersL[bi]
+                val bR = busBuffersR[bi]
+                val bChain = busFxChains.getOrPut(bus.id) { TrackPluginChainState(sr) }
+                bChain.processBlock(
+                    left = bL,
+                    right = bR,
+                    count = n,
+                    plugins = bus.fxPlugins,
+                    legacyEq = DawTrackFx(),
+                    bpm = bpm
+                )
+                busGrDb[bus.id] = bChain.lastGainReductionDb
+                pluginGrDb.putAll(bChain.lastPluginGrDb)
+                pluginOutDb.putAll(bChain.lastPluginOutDb)
+
+                val bGain = DspEngine.dbToLinear(bus.gainDb.coerceIn(-36f, 12f))
+                val bPan = bus.pan.coerceIn(-1f, 1f)
+                val bPanL = sqrt(((1f - bPan) * 0.5f).coerceIn(0f, 1f))
+                val bPanR = sqrt(((1f + bPan) * 0.5f).coerceIn(0f, 1f))
+                var pkL = 0f
+                var pkR = 0f
+                for (i in 0 until n) {
+                    val oL = bL[i] * bGain * bPanL
+                    val oR = bR[i] * bGain * bPanR
+                    mixL[i] += oL
+                    mixR[i] += oR
+                    val al = abs(oL); val ar = abs(oR)
+                    if (al > pkL) pkL = al
+                    if (ar > pkR) pkR = ar
+                }
+                busPeakL[bus.id] = pkL
+                busPeakR[bus.id] = pkR
             }
 
             // Shared Customizable AUX REVERB RETURN Bus (Mode, Pre-Delay, LowCut, Room, Damp, Stereo Width)
@@ -719,59 +839,52 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                 }
             }
 
-            // === Dedicated Full Mastering Bus Processing Chain (with instant A/B Bypass!) ===
+            // === Dedicated Inline Mastering Bus Processing Chain (with instant A/B Bypass!) ===
             var masterLimGrDb = 0f
-            masterPluginsScratch.clear()
-            val masterPlugins = masterPluginsScratch
             if (!masterFx.masterBypass) {
+                val srD = sr.toDouble()
                 if (masterFx.eqEnabled) {
-                    masterPlugins.add(
-                        DawFxPlugin(
-                            id = -2001,
-                            type = DawPluginType.EQ_4,
-                            hpfHz = masterFx.hpfHz.coerceIn(20f, 180f),
-                            lowDb = masterFx.lowDb,
-                            midDb = masterFx.midDb,
-                            highDb = (masterFx.highDb + masterFx.airDb * 0.6f).coerceIn(-12f, 12f)
-                        )
-                    )
-                }
-                if (masterFx.sootheEnabled) {
-                    masterPlugins.add(
-                        DawFxPlugin(
-                            id = -2003,
-                            type = DawPluginType.KS_SOOTHE_EQ,
-                            ksParamA = masterFx.sootheDepth.coerceIn(0f, 1f),
-                            ksParamB = 0.55f,
-                            ksParamC = 0.52f
-                        )
-                    )
+                    val hp = masterFx.hpfHz.coerceIn(20f, 180f)
+                    if (abs(hp - lastMHpf) > 1f) { mHpfL.setHighPass(hp.toDouble(), srD, 0.7071); mHpfR.copyFrom(mHpfL); lastMHpf = hp }
+                    if (lastMLow.isNaN() || abs(masterFx.lowDb - lastMLow) > 0.1f) {
+                        mLowL.setLowShelf(120.0, masterFx.lowDb.toDouble(), srD, 0.7071); mLowR.copyFrom(mLowL); lastMLow = masterFx.lowDb
+                    }
+                    if (lastMMid.isNaN() || abs(masterFx.midDb - lastMMid) > 0.1f) {
+                        mMidL.setPeaking(1400.0, masterFx.midDb.toDouble(), 0.9, srD); mMidR.copyFrom(mMidL); lastMMid = masterFx.midDb
+                    }
+                    val hiTot = (masterFx.highDb + masterFx.airDb * 0.6f).coerceIn(-12f, 12f)
+                    if (lastMHigh.isNaN() || abs(hiTot - lastMHigh) > 0.1f) {
+                        mHighL.setHighShelf(8000.0, hiTot.toDouble(), srD, 0.7071); mHighR.copyFrom(mHighL); lastMHigh = hiTot
+                    }
+                    for (i in 0 until n) {
+                        mixL[i] = mHighL.process(mMidL.process(mLowL.process(mHpfL.process(mixL[i].toDouble())))).toFloat()
+                        mixR[i] = mHighR.process(mMidR.process(mLowR.process(mHpfR.process(mixR[i].toDouble())))).toFloat()
+                    }
                 }
                 if (masterFx.compEnabled) {
-                    masterPlugins.add(
-                        DawFxPlugin(
-                            id = -2002,
-                            type = DawPluginType.COMPRESSOR,
-                            la2aPeakReduction = (((-masterFx.compThresholdDb).coerceIn(0f, 36f)) / 36f * 100f),
-                            la2aGain = (42f + (masterFx.compMakeupDb.coerceIn(-6f, 12f) + 6f) * 2.5f).coerceIn(0f, 100f),
-                            la2aLimitMode = masterFx.compRatio >= 6f
-                        )
-                    )
+                    val thrDb = masterFx.compThresholdDb.toDouble().coerceIn(-36.0, 0.0)
+                    val ratio = masterFx.compRatio.toDouble().coerceIn(1.5, 10.0)
+                    val mk = Math.pow(10.0, masterFx.compMakeupDb.coerceIn(-6f, 12f) / 20.0)
+                    val att = exp(-1.0 / (0.012 * srD))
+                    val rel = exp(-1.0 / (0.140 * srD))
+                    for (i in 0 until n) {
+                        val pk = max(abs(mixL[i]), abs(mixR[i])).toDouble()
+                        mCompEnv = if (pk > mCompEnv) att * mCompEnv + (1.0 - att) * pk else rel * mCompEnv + (1.0 - rel) * pk
+                        val lvDb = 20.0 * log10(max(mCompEnv, 1e-5))
+                        val over = (lvDb - thrDb).coerceAtLeast(0.0)
+                        val grDb = -over * (1.0 - 1.0 / ratio)
+                        val tgt = Math.pow(10.0, grDb / 20.0) * mk
+                        mCompGain += (tgt - mCompGain) * 0.12
+                        mixL[i] = (mixL[i] * mCompGain).toFloat()
+                        mixR[i] = (mixR[i] * mCompGain).toFloat()
+                    }
                 }
-                if (masterFx.tapeEnabled) {
-                    masterPlugins.add(
-                        DawFxPlugin(
-                            id = -2004,
-                            type = DawPluginType.KS_TAPE_SAT,
-                            ksParamA = masterFx.tapeDrive.coerceIn(0f, 1f),
-                            ksParamB = 0.5f,
-                            ksParamD = 0.5f,
-                            ksMode = 1
-                        )
-                    )
-                }
-                if (masterPlugins.isNotEmpty()) {
-                    masterFxChain.processBlock(mixL, mixR, n, masterPlugins, DawTrackFx(), bpm)
+                if (masterFx.tapeEnabled && masterFx.tapeDrive > 0.01f) {
+                    val drv = 1.0 + masterFx.tapeDrive.coerceIn(0f, 1f) * 1.4
+                    for (i in 0 until n) {
+                        mixL[i] = (kotlin.math.tanh(mixL[i] * drv) / drv).toFloat()
+                        mixR[i] = (kotlin.math.tanh(mixR[i] * drv) / drv).toFloat()
+                    }
                 }
 
                 // Master M/S Stereo Width Imager
@@ -824,6 +937,9 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                 trackPeakL = trackPeakL,
                 trackPeakR = trackPeakR,
                 trackGrDb = trackGrDb,
+                busPeakL = busPeakL,
+                busPeakR = busPeakR,
+                busGrDb = busGrDb,
                 pluginGrDb = pluginGrDb,
                 pluginOutDb = pluginOutDb,
                 masterPeakL = mPeakL,

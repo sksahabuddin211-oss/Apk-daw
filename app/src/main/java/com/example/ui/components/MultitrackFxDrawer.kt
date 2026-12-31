@@ -64,16 +64,14 @@ import com.example.ui.theme.StudioVoid
 import kotlin.math.roundToInt
 
 private fun pluginAccent(type: DawPluginType): Color = when (type) {
-    DawPluginType.EQ_4 -> CyanStudio
-    DawPluginType.GATE -> LedAmberWarn
-    DawPluginType.COMPRESSOR -> LedGreenSafe
-    DawPluginType.DELAY -> Color(0xFF5E5CE6)
-    DawPluginType.REVERB -> Color(0xFF64D2FF)
-    DawPluginType.DE_ESSER -> Color(0xFFFF9F0A)
-    DawPluginType.EXCITER -> Color(0xFF70D7FF)
-    DawPluginType.AUTOTUNE -> Color(0xFF30D158)
-    DawPluginType.LIMITER -> LedRecordRed
-    else -> Color(0xFFFFD066)
+    DawPluginType.KOBIR_PRO_Q -> Color(0xFFF5B638)
+    DawPluginType.KOBIR_PRO_DS -> Color(0xFFA3E635)
+    DawPluginType.KOBIR_CLARITY_AI -> Color(0xFFD946EF)
+    DawPluginType.KOBIR_TUBE_CL1B -> Color(0xFF38BDF8)
+    DawPluginType.KOBIR_FRESH_AIR -> Color(0xFF2DD4BF)
+    DawPluginType.KOBIR_VINTAGE_VERB -> Color(0xFFF97316)
+    DawPluginType.KOBIR_H_DELAY -> Color(0xFFFACC15)
+    DawPluginType.KOBIR_MASTER_LEVEL -> Color(0xFF4ADE80)
 }
 
 /**
@@ -192,7 +190,7 @@ fun AemTrackFxDrawer(
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Text(
-                        text = "INSERT PLUGIN CATALOG (9 REAL-TIME DSP)",
+                        text = "INSERT PLUGIN CATALOG (8 FLAGSHIP DSP)",
                         fontFamily = MonoFontFamily,
                         fontSize = 8.5.sp,
                         fontWeight = FontWeight.Bold,
@@ -426,68 +424,23 @@ private fun PluginSlotCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            when (plugin.type) {
-                DawPluginType.EQ_4 -> {
-                    RotaryKnob("HPF", plugin.hpfHz, 20f..350f, "${plugin.hpfHz.roundToInt()}Hz", { v -> onUpdate { it.copy(hpfHz = v) } }, defaultValue = 80f, accentColor = LedAmberWarn, size = 48.dp, enabled = plugin.enabled)
-                    RotaryKnob("Low", plugin.lowDb, -12f..12f, "${"%.1f".format(plugin.lowDb)}dB", { v -> onUpdate { it.copy(lowDb = v) } }, defaultValue = 0f, accentColor = LedGreenSafe, size = 48.dp, bipolar = true, enabled = plugin.enabled)
-                    RotaryKnob("Mid", plugin.midDb, -12f..12f, "${"%.1f".format(plugin.midDb)}dB", { v -> onUpdate { it.copy(midDb = v) } }, defaultValue = 0f, accentColor = CyanStudio, size = 48.dp, bipolar = true, enabled = plugin.enabled)
-                    RotaryKnob("High", plugin.highDb, -12f..12f, "${"%.1f".format(plugin.highDb)}dB", { v -> onUpdate { it.copy(highDb = v) } }, defaultValue = 0f, accentColor = accent, size = 48.dp, bipolar = true, enabled = plugin.enabled)
-                }
-                DawPluginType.GATE -> {
-                    RotaryKnob("Thresh", plugin.gateThresholdDb, -70f..-12f, "${plugin.gateThresholdDb.roundToInt()}dB", { v -> onUpdate { it.copy(gateThresholdDb = v) } }, defaultValue = -42f, accentColor = accent, size = 48.dp, enabled = plugin.enabled)
-                    RotaryKnob("Release", plugin.gateReleaseMs, 20f..500f, "${plugin.gateReleaseMs.roundToInt()}ms", { v -> onUpdate { it.copy(gateReleaseMs = v) } }, defaultValue = 120f, accentColor = BrushedSilverBright, size = 48.dp, enabled = plugin.enabled)
-                }
-                DawPluginType.COMPRESSOR -> {
-                    RotaryKnob("Thresh", plugin.compThresholdDb, -40f..0f, "${plugin.compThresholdDb.roundToInt()}dB", { v -> onUpdate { it.copy(compThresholdDb = v) } }, defaultValue = -18f, accentColor = accent, size = 48.dp, enabled = plugin.enabled)
-                    RotaryKnob("Ratio", plugin.compRatio, 1.5f..12f, "${"%.1f".format(plugin.compRatio)}:1", { v -> onUpdate { it.copy(compRatio = v) } }, defaultValue = 4f, accentColor = LedAmberWarn, size = 48.dp, enabled = plugin.enabled)
-                    RotaryKnob("Makeup", plugin.compMakeupDb, -4f..14f, "${"%.1f".format(plugin.compMakeupDb)}dB", { v -> onUpdate { it.copy(compMakeupDb = v) } }, defaultValue = 2f, accentColor = CyanStudio, size = 48.dp, enabled = plugin.enabled)
-                }
-                DawPluginType.DE_ESSER -> {
-                    RotaryKnob("Freq", plugin.deEsserFreqHz, 3000f..10500f, "${(plugin.deEsserFreqHz / 1000f).let { "%.1f".format(it) }}k", { v -> onUpdate { it.copy(deEsserFreqHz = v) } }, defaultValue = 6200f, accentColor = accent, size = 48.dp, enabled = plugin.enabled)
-                    RotaryKnob("Thresh", plugin.deEsserThresholdDb, -48f..-4f, "${plugin.deEsserThresholdDb.roundToInt()}dB", { v -> onUpdate { it.copy(deEsserThresholdDb = v) } }, defaultValue = -24f, accentColor = LedAmberWarn, size = 48.dp, enabled = plugin.enabled)
-                }
-                DawPluginType.EXCITER -> {
-                    RotaryKnob("Mid", plugin.airMidGain, 0f..1f, "${(plugin.airMidGain * 100).roundToInt()}%", { v -> onUpdate { it.copy(airMidGain = v) } }, defaultValue = 0.28f, accentColor = CyanStudio, size = 48.dp, enabled = plugin.enabled)
-                    RotaryKnob("Air", plugin.airHighGain, 0f..1f, "${(plugin.airHighGain * 100).roundToInt()}%", { v -> onUpdate { it.copy(airHighGain = v) } }, defaultValue = 0.44f, accentColor = accent, size = 48.dp, enabled = plugin.enabled)
-                }
-                DawPluginType.AUTOTUNE -> {
-                    RotaryKnob("Speed", plugin.pitchRetuneMs, 2f..120f, "${plugin.pitchRetuneMs.roundToInt()}ms", { v -> onUpdate { it.copy(pitchRetuneMs = v) } }, defaultValue = 18f, accentColor = accent, size = 48.dp, enabled = plugin.enabled)
-                    RotaryKnob("Mix", plugin.mix, 0f..1f, "${(plugin.mix * 100).roundToInt()}%", { v -> onUpdate { it.copy(mix = v) } }, defaultValue = 0.85f, accentColor = CyanStudio, size = 48.dp, enabled = plugin.enabled)
-                }
-                DawPluginType.REVERB -> {
-                    RotaryKnob("Decay", plugin.reverbDecay, 0.1f..0.96f, "${(plugin.reverbDecay * 100).roundToInt()}%", { v -> onUpdate { it.copy(reverbDecay = v) } }, defaultValue = 0.62f, accentColor = accent, size = 48.dp, enabled = plugin.enabled)
-                    RotaryKnob("PreDly", plugin.reverbPreDelayMs, 0f..120f, "${plugin.reverbPreDelayMs.roundToInt()}ms", { v -> onUpdate { it.copy(reverbPreDelayMs = v) } }, defaultValue = 18f, accentColor = LedAmberWarn, size = 48.dp, enabled = plugin.enabled)
-                    RotaryKnob("Damp", plugin.reverbDamping, 0.05f..0.95f, "${(plugin.reverbDamping * 100).roundToInt()}%", { v -> onUpdate { it.copy(reverbDamping = v) } }, defaultValue = 0.42f, accentColor = BrushedSilverBright, size = 48.dp, enabled = plugin.enabled)
-                    RotaryKnob("Mix", plugin.mix, 0f..1f, "${(plugin.mix * 100).roundToInt()}%", { v -> onUpdate { it.copy(mix = v) } }, defaultValue = 0.32f, accentColor = CyanStudio, size = 48.dp, enabled = plugin.enabled)
-                }
-                DawPluginType.DELAY -> {
-                    RotaryKnob("Time", plugin.delayTimeMs, 50f..950f, if (plugin.delayTempoSync) "1/8" else "${plugin.delayTimeMs.roundToInt()}ms", { v -> onUpdate { it.copy(delayTimeMs = v, delayTempoSync = false) } }, defaultValue = 280f, accentColor = accent, size = 48.dp, enabled = plugin.enabled)
-                    RotaryKnob("Fdbk", plugin.delayFeedback, 0f..0.78f, "${(plugin.delayFeedback * 100).roundToInt()}%", { v -> onUpdate { it.copy(delayFeedback = v) } }, defaultValue = 0.35f, accentColor = LedAmberWarn, size = 48.dp, enabled = plugin.enabled)
-                    RotaryKnob("Mix", plugin.mix, 0f..0.9f, "${(plugin.mix * 100).roundToInt()}%", { v -> onUpdate { it.copy(mix = v) } }, defaultValue = 0.30f, accentColor = CyanStudio, size = 48.dp, enabled = plugin.enabled)
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(if (plugin.delayTempoSync) LedGreenSafe else StudioRackWell)
-                            .clickable { onUpdate { it.copy(delayTempoSync = !it.delayTempoSync) } }
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = "SYNC",
-                            fontFamily = MonoFontFamily,
-                            fontSize = 8.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (plugin.delayTempoSync) StudioVoid else BrushedSilverDim
-                        )
-                    }
-                }
-                DawPluginType.LIMITER -> {
-                    RotaryKnob("Ceiling", plugin.limiterCeilingDb, -12f..-0.1f, "${"%.1f".format(plugin.limiterCeilingDb)}dB", { v -> onUpdate { it.copy(limiterCeilingDb = v) } }, defaultValue = -0.8f, accentColor = accent, size = 48.dp, enabled = plugin.enabled)
-                }
-                else -> {
-                    RotaryKnob("Main", plugin.ksParamA, 0f..1f, "${(plugin.ksParamA * 100).roundToInt()}%", { v -> onUpdate { it.copy(ksParamA = v) } }, defaultValue = 0.45f, accentColor = accent, size = 46.dp, enabled = plugin.enabled)
-                    RotaryKnob("Tone", plugin.ksParamB, 0f..1f, "${(plugin.ksParamB * 100).roundToInt()}%", { v -> onUpdate { it.copy(ksParamB = v) } }, defaultValue = 0.40f, accentColor = CyanStudio, size = 46.dp, enabled = plugin.enabled)
-                }
-            }
+            RotaryKnob(
+                label = "Mix",
+                value = plugin.mix,
+                valueRange = 0f..1f,
+                valueText = "${(plugin.mix * 100).roundToInt()}%",
+                onValueChange = { v -> onUpdate { it.copy(mix = v) } },
+                defaultValue = 1f,
+                accentColor = accent,
+                size = 44.dp,
+                enabled = plugin.enabled
+            )
+            Text(
+                text = "${plugin.type.category} • Open in FX Rack for full hardware view",
+                fontFamily = MonoFontFamily,
+                fontSize = 8.sp,
+                color = BrushedSilverDim
+            )
         }
     }
 }

@@ -1,0 +1,199 @@
+package com.example.audio
+
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.log10
+import kotlin.math.max
+import kotlin.math.sin
+import kotlin.math.tanh
+
+/**
+ * Real-time KOBIR H-DELAY Hybrid Analog/Digital Stereo Delay Engine.
+ * Features cubic Hermite fractional delay interpolation (1..3500ms), BPM/HOST/MS sync,
+ * ØL / Ping Pong / ØR cross-feedback routing, 0..200% feedback with soft self-oscillation limiter,
+ * HiPass/LoPass filters inside the feedback loop, LFO modulation, Lo-Fi bit/sample-rate reduction,
+ * 5 Analog modes (OFF/1/2/3/4), Feedback Ducking, Freeze, and smooth VU meter output.
+ */
+class KobirHDelayEngine(private var sr: Double = 48000.0) {
+    private var maxDelaySamples = (sr * 3.6).toInt().coerceAtLeast(16384)
+    private var bufL = FloatArray(maxDelaySamples)
+    private var bufR = FloatArray(maxDelaySamples)
+    private var writeIdx = 0
+
+    private var smoothDelaySmp = (0.32 * sr)
+    private var delayInitialized = false
+    private var lfoPhase = 0.0
+    private var duckEnv = 0.0
+
+    // Lo-Fi sample-and-hold state
+    private var lofiHoldCounter = 0
+    private var lofiL = 0.0
+    private var lofiR = 0.0
+
+    // Feedback-loop filters
+    private val hpL = DoubleBiquad(); private val hpR = DoubleBiquad()
+    private val lpL = DoubleBiquad(); private val lpR = DoubleBiquad()
+    private var lastHp = -1.0; private var lastLp = -1.0
+
+    // Analog subtle DC/noise
+    private var rng = 0x2468ACE1
+
+    @Volatile var meterVuDb: Float = -48f
+    @Volatile var clipLed: Boolean = false
+    @Volatile var effectiveDelayMs: Float = 320f
+
+    fun setSampleRate(sampleRate: Double) {
+        if (abs(sampleRate - sr) < 1.0) return
+        sr = sampleRate.coerceIn(22050.0, 192000.0)
+        maxDelaySamples = (sr * 3.6).toInt().coerceAtLeast(16384)
+        bufL = FloatArray(maxDelaySamples)
+        bufR = FloatArray(maxDelaySamples)
+        writeIdx = 0
+        lastHp = -1.0; lastLp = -1.0
+    }
+
+    private fun readCubic(buf: FloatArray, delaySamples: Double): Double {
+        val sz = buf.size
+        var pos = writeIdx - delaySamples
+        while (pos < 0.0) pos += sz
+        val i1 = pos.toInt() % sz
+        val frac = pos - pos.toInt()
+        val i0 = (i1 - 1 + sz) % sz
+        val i2 = (i1 + 1) % sz
+        val i3 = (i1 + 2) % sz
+        val y0 = buf[i0].toDouble(); val y1 = buf[i1].toDouble()
+        val y2 = buf[i2].toDouble(); val y3 = buf[i3].toDouble()
+        val c0 = y1
+        val c1 = 0.5 * (y2 - y0)
+        val c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3
+        val c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2)
+        return ((c3 * frac + c2) * frac + c1) * frac + c0
+    }
+
+    private fun analogColor(x: Double, mode: Int): Double = when (mode) {
+        1 -> tanh(x * 1.12) / 1.08
+        2 -> tanh(x * 1.28 + 0.04 * x * x) / 1.18
+        3 -> tanh(x * 1.48) / 1.32
+        4 -> tanh(x * 1.72 + 0.08 * x * x) / 1.45
+        else -> x
+    }
+
+    private fun tinyNoise(): Double {
+        rng = rng * 1664525 + 1013904223
+        return ((rng ushr 16) and 0xFFFF) / 32768.0 - 1.0
+    }
+
+    fun processBlock(l: FloatArray, r: FloatArray, count: Int, state: HDelayState, hostBpm: Float) {
+        if (state.bypass) return
+
+        val hpHz = state.hiPassHz.toDouble().coerceIn(20.0, 20000.0)
+        val lpHz = state.loPassHz.toDouble().coerceIn(20.0, minOf(20000.0, sr * 0.46))
+        if (abs(hpHz - lastHp) > 4.0) { hpL.setHighPass(hpHz, sr, 0.7071); hpR.copyFrom(hpL); lastHp = hpHz }
+        if (abs(lpHz - lastLp) > 12.0) { lpL.setLowPass(lpHz, sr, 0.7071); lpR.copyFrom(lpL); lastLp = lpHz }
+
+        val targetMs = when (state.syncMode) {
+            HDelaySyncMode.MS -> state.delayMs.toDouble().coerceIn(1.0, 3500.0)
+            HDelaySyncMode.BPM -> (60000.0 / state.bpmValue.coerceIn(40f, 240f)) * state.noteDiv.beats
+            HDelaySyncMode.HOST -> (60000.0 / hostBpm.coerceIn(40f, 240f)) * state.noteDiv.beats
+        }.coerceIn(1.0, 3500.0)
+        effectiveDelayMs = targetMs.toFloat()
+
+        val targetSmp = (targetMs * 0.001 * sr).coerceIn(2.0, maxDelaySamples - 8.0)
+        if (!delayInitialized) {
+            smoothDelaySmp = targetSmp
+            delayInitialized = true
+        }
+        val fb = if (state.freeze) 0.999 else (state.feedbackPct.coerceIn(0f, 200f) / 100.0)
+        // Smooth runaway protection above 100% feedback (controlled self-oscillation)
+        val fbSafe = if (fb > 1.0) 1.0 + (fb - 1.0) * 0.25 else fb
+        val mix = (state.dryWetPct.coerceIn(0f, 100f) / 100.0)
+        val outGain = Math.pow(10.0, state.outputDb.coerceIn(-18f, 18f) / 20.0)
+        val modDepth = (state.modDepthPct.coerceIn(0f, 100f) / 100.0) * (0.0035 * sr)
+        // Musical Hz mapping from knob 0.1..6000 (keeps low end lush chorus & upper end FM warble)
+        val modHz = (0.1 + (state.modRateKnob.coerceIn(0.1f, 6000f) / 6000.0) * 8.0).coerceIn(0.1, 10.0)
+        val lfoInc = 2.0 * PI * modHz / sr
+        val duckAmt = (state.duckingPct.coerceIn(0f, 100f) / 100.0)
+        val attDuck = exp(-1.0 / (0.005 * sr))
+        val relDuck = exp(-1.0 / (0.240 * sr))
+        val analogNoiseAmp = if (state.analogMode >= 2) 0.00025 * state.analogMode else 0.0
+
+        var blockPk = 0f
+
+        for (i in 0 until count) {
+            val dryL = l[i].toDouble()
+            val dryR = r[i].toDouble()
+
+            smoothDelaySmp += (targetSmp - smoothDelaySmp) * 0.004
+            lfoPhase += lfoInc
+            if (lfoPhase > 2.0 * PI) lfoPhase -= 2.0 * PI
+            val modL = sin(lfoPhase) * modDepth
+            val modR = sin(lfoPhase + PI * 0.5) * modDepth
+
+            var tapL = readCubic(bufL, (smoothDelaySmp + modL).coerceIn(2.0, maxDelaySamples - 8.0))
+            var tapR = readCubic(bufR, (smoothDelaySmp + modR).coerceIn(2.0, maxDelaySamples - 8.0))
+
+            // Lo-Fi bit-depth & sample-rate crusher
+            if (state.loFi) {
+                if (lofiHoldCounter % 4 == 0) {
+                    lofiL = (tapL * 128.0).toInt() / 128.0
+                    lofiR = (tapR * 128.0).toInt() / 128.0
+                }
+                lofiHoldCounter++
+                tapL = lofiL; tapR = lofiR
+            }
+
+            // Analog mode coloration & feedback filters
+            if (state.analogMode > 0) {
+                tapL = analogColor(tapL + tinyNoise() * analogNoiseAmp, state.analogMode)
+                tapR = analogColor(tapR + tinyNoise() * analogNoiseAmp, state.analogMode)
+            }
+            if (hpHz > 25.0) { tapL = hpL.process(tapL); tapR = hpR.process(tapR) }
+            if (lpHz < sr * 0.44) { tapL = lpL.process(tapL); tapR = lpR.process(tapR) }
+
+            // Soft safety clamp for 100-200% self-oscillation
+            val safeTapL = tanh(tapL).coerceIn(-1.5, 1.5)
+            val safeTapR = tanh(tapR).coerceIn(-1.5, 1.5)
+
+            val inInjectL = if (state.freeze) 0.0 else dryL
+            val inInjectR = if (state.freeze) 0.0 else dryR
+
+            when (state.stereoMode) {
+                HDelayStereoMode.PING_PONG -> {
+                    val mono = (inInjectL + inInjectR) * 0.5
+                    bufL[writeIdx] = (mono + safeTapR * fbSafe).coerceIn(-3.0, 3.0).toFloat()
+                    bufR[writeIdx] = (safeTapL * fbSafe).coerceIn(-3.0, 3.0).toFloat()
+                }
+                HDelayStereoMode.LEFT -> {
+                    bufL[writeIdx] = (inInjectL + safeTapL * fbSafe).coerceIn(-3.0, 3.0).toFloat()
+                    bufR[writeIdx] = (inInjectR * 0.35 + safeTapR * fbSafe * 0.72).coerceIn(-3.0, 3.0).toFloat()
+                }
+                HDelayStereoMode.RIGHT -> {
+                    bufL[writeIdx] = (inInjectL * 0.35 + safeTapL * fbSafe * 0.72).coerceIn(-3.0, 3.0).toFloat()
+                    bufR[writeIdx] = (inInjectR + safeTapR * fbSafe).coerceIn(-3.0, 3.0).toFloat()
+                }
+            }
+            writeIdx = (writeIdx + 1) % maxDelaySamples
+
+            // Optional feedback ducking while vocal is speaking
+            var duckG = 1.0
+            if (duckAmt > 0.01) {
+                val dp = max(abs(dryL), abs(dryR))
+                duckEnv = if (dp > duckEnv) attDuck * duckEnv + (1.0 - attDuck) * dp else relDuck * duckEnv + (1.0 - relDuck) * dp
+                duckG = (1.0 - (duckEnv * 4.5 * duckAmt).coerceIn(0.0, 0.85))
+            }
+
+            val outL = (dryL * (1.0 - mix * 0.35) + safeTapL * mix * duckG) * outGain
+            val outR = (dryR * (1.0 - mix * 0.35) + safeTapR * mix * duckG) * outGain
+            val fL = if (outL.isFinite()) outL.toFloat().coerceIn(-1.4f, 1.4f) else 0f
+            val fR = if (outR.isFinite()) outR.toFloat().coerceIn(-1.4f, 1.4f) else 0f
+            l[i] = fL; r[i] = fR
+            val pk = max(abs(fL), abs(fR))
+            if (pk > blockPk) blockPk = pk
+        }
+
+        val vuDb = (20f * log10(max(blockPk, 1e-4f))).coerceIn(-48f, 6f)
+        meterVuDb = meterVuDb * 0.62f + vuDb * 0.38f
+        clipLed = blockPk >= 0.98f
+    }
+}

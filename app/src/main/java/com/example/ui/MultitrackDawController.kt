@@ -11,6 +11,7 @@ import com.example.audio.AutomationPoint
 import com.example.audio.BitDepth
 import com.example.audio.ChannelMode
 import com.example.audio.DawBottomPanel
+import com.example.audio.DawBus
 import com.example.audio.DawClip
 import com.example.audio.DawFxPlugin
 import com.example.audio.DawLatencyMode
@@ -23,7 +24,10 @@ import com.example.audio.DawTrackFx
 import com.example.audio.ExportFormat
 import com.example.audio.ExportManager
 import com.example.audio.ExportSettings
+import com.example.audio.MAX_CUSTOM_BUSES
+import com.example.audio.MAX_FX_SLOTS
 import com.example.audio.MultitrackDawEngine
+import com.example.audio.VocalChainPreset
 import com.example.audio.WavCodec
 import com.example.audio.WavData
 import kotlinx.coroutines.CoroutineScope
@@ -57,6 +61,12 @@ class MultitrackDawController(
 
     private val _tracks = MutableStateFlow<List<DawTrack>>(emptyList())
     val tracks: StateFlow<List<DawTrack>> = _tracks.asStateFlow()
+
+    private val _buses = MutableStateFlow<List<DawBus>>(emptyList())
+    val buses: StateFlow<List<DawBus>> = _buses.asStateFlow()
+
+    private val _selectedBusId = MutableStateFlow<Int?>(null)
+    val selectedBusId: StateFlow<Int?> = _selectedBusId.asStateFlow()
 
     private val _selectedTrackId = MutableStateFlow<Int?>(null)
     val selectedTrackId: StateFlow<Int?> = _selectedTrackId.asStateFlow()
@@ -122,13 +132,23 @@ class MultitrackDawController(
     val redoCount: StateFlow<Int> = _redoCount.asStateFlow()
 
     private val _lastUsedPlugins = MutableStateFlow<List<DawPluginType>>(
-        listOf(DawPluginType.GATE, DawPluginType.EQ_4, DawPluginType.COMPRESSOR, DawPluginType.DE_ESSER, DawPluginType.REVERB)
+        listOf(
+            DawPluginType.KOBIR_PRO_Q,
+            DawPluginType.KOBIR_PRO_DS,
+            DawPluginType.KOBIR_CLARITY_AI,
+            DawPluginType.KOBIR_TUBE_CL1B,
+            DawPluginType.KOBIR_FRESH_AIR,
+            DawPluginType.KOBIR_VINTAGE_VERB,
+            DawPluginType.KOBIR_H_DELAY,
+            DawPluginType.KOBIR_MASTER_LEVEL
+        )
     )
     val lastUsedPlugins: StateFlow<List<DawPluginType>> = _lastUsedPlugins.asStateFlow()
 
     private val undoStack = ArrayDeque<List<DawTrack>>()
     private val redoStack = ArrayDeque<List<DawTrack>>()
     private var nextTrackId = 1
+    private var nextBusId = 1
     private var nextClipId = 1
     private var nextPluginId = 1
     private var hasSeededOnce = false
@@ -526,7 +546,8 @@ class MultitrackDawController(
                     masterGainDb = _masterGainDb.value,
                     targetSampleRate = 48000,
                     masterFx = dryMaster,
-                    bpm = _bpm.value
+                    bpm = _bpm.value,
+                    buses = _buses.value
                 )
                 var sumSq = 0.0
                 val samples = rendered.samples
@@ -614,55 +635,164 @@ class MultitrackDawController(
         onToast("FX chain cleared")
     }
 
-    fun applyVocalChainPreset(trackId: Int, preset: com.example.audio.VocalChainPreset) {
+    fun applyVocalChainPreset(trackId: Int, preset: VocalChainPreset) {
         val list = when (preset) {
-            com.example.audio.VocalChainPreset.CLEAN_POP -> listOf(
-                DawFxPlugin(nextPluginId++, DawPluginType.GATE, slotIndex = 0, gateThresholdDb = -46f),
-                DawFxPlugin(nextPluginId++, DawPluginType.EQ_4, slotIndex = 1, hpfHz = 85f, lowDb = -1.5f, midFreqHz = 350f, midDb = -2f, highFreqHz = 8500f, highDb = 2.5f),
-                DawFxPlugin(nextPluginId++, DawPluginType.COMPRESSOR, slotIndex = 2, la2aPeakReduction = 48f, la2aGain = 56f),
-                DawFxPlugin(nextPluginId++, DawPluginType.DE_ESSER, slotIndex = 3, deEsserFreqHz = 6400f, deEsserThresholdDb = -24f),
-                DawFxPlugin(nextPluginId++, DawPluginType.KS_DOUBLER, slotIndex = 4, ksParamA = 0.25f, ksParamB = 0.28f, ksParamC = 0.4f, ksParamD = 0.22f),
-                DawFxPlugin(nextPluginId++, DawPluginType.REVERB, slotIndex = 5, reverbMode = com.example.audio.KobirReverbMode.VOCAL_AIR, reverbDecay = 0.58f, mix = 0.26f)
+            VocalChainPreset.CLEAN_VOCAL -> listOf(
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_CLARITY_AI, slotIndex = 0),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_PRO_Q, slotIndex = 1),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_PRO_DS, slotIndex = 2),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_TUBE_CL1B, slotIndex = 3)
             )
-            com.example.audio.VocalChainPreset.RAP_PUNCH -> listOf(
-                DawFxPlugin(nextPluginId++, DawPluginType.GATE, slotIndex = 0, gateThresholdDb = -42f),
-                DawFxPlugin(nextPluginId++, DawPluginType.KS_FET76, slotIndex = 1, ksParamA = 0.62f, ksParamB = 0.52f, ksParamC = 0.72f, ksParamD = 0.65f, ksMode = 1),
-                DawFxPlugin(nextPluginId++, DawPluginType.KS_TRANSIENT, slotIndex = 2, ksParamA = 0.68f, ksParamB = 0.42f, ksParamD = 0.5f),
-                DawFxPlugin(nextPluginId++, DawPluginType.KS_SOOTHE_EQ, slotIndex = 3, ksParamA = 0.45f, ksParamB = 0.55f, ksParamC = 0.52f),
-                DawFxPlugin(nextPluginId++, DawPluginType.KS_SOFT_CLIP, slotIndex = 4, ksParamA = 0.28f, ksParamB = 0.90f, ksParamD = 0.45f),
-                DawFxPlugin(nextPluginId++, DawPluginType.DELAY, slotIndex = 5, delayTempoSync = true, delayFeedback = 0.28f, mix = 0.18f)
+            VocalChainPreset.STUDIO_LEAD -> listOf(
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_CLARITY_AI, slotIndex = 0),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_PRO_Q, slotIndex = 1),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_PRO_DS, slotIndex = 2),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_TUBE_CL1B, slotIndex = 3),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_FRESH_AIR, slotIndex = 4),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_VINTAGE_VERB, slotIndex = 5),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_H_DELAY, slotIndex = 6)
             )
-            com.example.audio.VocalChainPreset.SHIMMER_AIR -> listOf(
-                DawFxPlugin(nextPluginId++, DawPluginType.KS_VOX_STRIP, slotIndex = 0, ksParamA = 0.42f, ksParamB = 0.45f, ksParamC = 0.68f, ksParamD = 0.25f),
-                DawFxPlugin(nextPluginId++, DawPluginType.KS_MULTIBAND, slotIndex = 1, ksParamA = 0.40f, ksParamB = 0.48f, ksParamC = 0.55f, ksParamD = 0.42f),
-                DawFxPlugin(nextPluginId++, DawPluginType.EXCITER, slotIndex = 2, airMidGain = 0.35f, airHighGain = 0.60f, airShimmer = 0.4f, mix = 0.45f),
-                DawFxPlugin(nextPluginId++, DawPluginType.KS_SHIMMER, slotIndex = 3, ksParamA = 0.55f, ksParamB = 0.68f, ksParamC = 0.38f, ksParamD = 0.36f)
+            VocalChainPreset.BROADCAST -> listOf(
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_CLARITY_AI, slotIndex = 0),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_PRO_Q, slotIndex = 1),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_TUBE_CL1B, slotIndex = 2),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_PRO_DS, slotIndex = 3),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_MASTER_LEVEL, slotIndex = 4)
             )
-            com.example.audio.VocalChainPreset.LOFI_WARM -> listOf(
-                DawFxPlugin(nextPluginId++, DawPluginType.KS_TAPE_SAT, slotIndex = 0, ksParamA = 0.58f, ksParamB = 0.56f, ksParamD = 0.52f, ksMode = 0),
-                DawFxPlugin(nextPluginId++, DawPluginType.EQ_4, slotIndex = 1, hpfHz = 140f, lowDb = 2f, midFreqHz = 1200f, midDb = 1.5f, highFreqHz = 5200f, highDb = -4.5f),
-                DawFxPlugin(nextPluginId++, DawPluginType.KS_DOUBLER, slotIndex = 2, ksParamA = 0.42f, ksParamB = 0.22f, ksParamC = 0.55f, ksParamD = 0.32f),
-                DawFxPlugin(nextPluginId++, DawPluginType.REVERB, slotIndex = 3, reverbMode = com.example.audio.KobirReverbMode.CHAMBER, reverbDecay = 0.65f, mix = 0.32f)
+            VocalChainPreset.AUDIO_STORY -> listOf(
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_CLARITY_AI, slotIndex = 0),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_PRO_Q, slotIndex = 1),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_PRO_DS, slotIndex = 2),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_TUBE_CL1B, slotIndex = 3),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_VINTAGE_VERB, slotIndex = 4),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_H_DELAY, slotIndex = 5)
             )
-            com.example.audio.VocalChainPreset.PODCAST -> listOf(
-                DawFxPlugin(nextPluginId++, DawPluginType.GATE, slotIndex = 0, gateThresholdDb = -48f),
-                DawFxPlugin(nextPluginId++, DawPluginType.KS_VOX_STRIP, slotIndex = 1, ksParamA = 0.36f, ksParamB = 0.52f, ksParamC = 0.58f, ksParamD = 0.18f),
-                DawFxPlugin(nextPluginId++, DawPluginType.KS_MULTIBAND, slotIndex = 2, ksParamA = 0.52f, ksParamB = 0.45f, ksParamC = 0.42f, ksParamD = 0.48f),
-                DawFxPlugin(nextPluginId++, DawPluginType.LIMITER, slotIndex = 3, limiterCeilingDb = -1.0f)
-            )
-            com.example.audio.VocalChainPreset.CLEANUP -> listOf(
-                DawFxPlugin(nextPluginId++, DawPluginType.KS_DEHUM, slotIndex = 0, ksMode = 0, ksParamA = 0.55f, ksParamB = 0.90f, ksFlag = true),
-                DawFxPlugin(nextPluginId++, DawPluginType.KS_DECLICK, slotIndex = 1, ksParamA = 0.60f, ksParamB = 0.65f, ksParamC = 1.0f),
-                DawFxPlugin(nextPluginId++, DawPluginType.KS_DEREVERB, slotIndex = 2, ksParamA = 0.60f, ksParamB = 0.52f, ksParamC = 0.48f, ksParamD = 0.85f, ksFlag = true),
-                DawFxPlugin(nextPluginId++, DawPluginType.KS_BREATH, slotIndex = 3, ksParamA = 0.52f, ksParamB = 0.50f, ksParamC = 0.40f),
-                DawFxPlugin(nextPluginId++, DawPluginType.KS_VOCAL_RIDER, slotIndex = 4, ksParamA = 0.52f, ksParamB = 0.60f, ksParamC = 0.50f, ksParamD = 0.42f)
+            VocalChainPreset.MASTER_BUS -> listOf(
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_PRO_Q, slotIndex = 0),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_TUBE_CL1B, slotIndex = 1),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_FRESH_AIR, slotIndex = 2),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_MASTER_LEVEL, slotIndex = 3)
             )
         }
         _focusedPluginId.value = null
         updateTrack(trackId, recordUndo = true) { t ->
             t.copy(fxPlugins = list)
         }
-        onToast("Loaded ${preset.label} vocal chain (${list.size} plugins)")
+        onToast("Loaded ${preset.label} chain (${list.size} plugins)")
+    }
+
+    // --- Custom User Buses & Flexible Track-to-Bus Routing ---
+    private fun commitBuses(next: List<DawBus>) {
+        _buses.value = next
+        engine.updateBuses(next)
+    }
+
+    fun selectBus(busId: Int?) {
+        _selectedBusId.value = busId
+    }
+
+    fun addBus(name: String? = null): DawBus? {
+        val current = _buses.value
+        if (current.size >= MAX_CUSTOM_BUSES) {
+            onToast("Max $MAX_CUSTOM_BUSES custom buses reached")
+            return null
+        }
+        val bId = nextBusId++
+        val bus = DawBus(
+            id = bId,
+            name = name?.trim()?.take(18)?.ifBlank { null } ?: "Bus $bId",
+            colorIndex = (bId + 1) % 6
+        )
+        commitBuses(current + bus)
+        _selectedBusId.value = bId
+        onToast("Created ${bus.name}")
+        return bus
+    }
+
+    fun removeBus(busId: Int) {
+        val target = _buses.value.firstOrNull { it.id == busId } ?: return
+        val nextBuses = _buses.value.filterNot { it.id == busId }
+        commitBuses(nextBuses)
+        if (_selectedBusId.value == busId) _selectedBusId.value = nextBuses.firstOrNull()?.id
+        // Clean up any track sends or direct output references to the deleted bus
+        val cleaned = _tracks.value.map { t ->
+            t.copy(
+                outputBusId = if (t.outputBusId == busId) null else t.outputBusId,
+                busSends = t.busSends - busId,
+                busPreFader = t.busPreFader - busId
+            )
+        }
+        _tracks.value = cleaned
+        engine.updateTracks(cleaned)
+        onToast("Deleted ${target.name}")
+    }
+
+    fun renameBus(busId: Int, newName: String) {
+        val clean = newName.trim().take(18)
+        if (clean.isEmpty()) return
+        updateBus(busId) { it.copy(name = clean) }
+    }
+
+    fun updateBus(busId: Int, transform: (DawBus) -> DawBus) {
+        commitBuses(_buses.value.map { if (it.id == busId) transform(it) else it })
+    }
+
+    fun addPluginToBusSlot(busId: Int, slotIndex: Int, type: DawPluginType, openFace: Boolean = true) {
+        val safeSlot = slotIndex.coerceIn(0, MAX_FX_SLOTS - 1)
+        val pId = nextPluginId++
+        val plugin = DawFxPlugin(id = pId, type = type, enabled = true, slotIndex = safeSlot)
+        updateBus(busId) { b ->
+            val current = b.fxSlotsArray().toMutableList()
+            current[safeSlot] = plugin
+            val ordered = current.mapIndexedNotNull { idx, item -> item?.copy(slotIndex = idx) }
+            b.copy(fxPlugins = ordered)
+        }
+        val history = (_lastUsedPlugins.value.filterNot { it == type }).toMutableList()
+        history.add(0, type)
+        _lastUsedPlugins.value = history.take(8)
+        if (openFace) _focusedPluginId.value = pId
+        onToast("Bus Slot ${safeSlot + 1}: ${type.displayName}")
+    }
+
+    fun toggleBusPluginEnabled(busId: Int, pluginId: Int) {
+        updateBus(busId) { b ->
+            b.copy(fxPlugins = b.fxPlugins.map { if (it.id == pluginId) it.copy(enabled = !it.enabled) else it })
+        }
+    }
+
+    fun removePluginFromBus(busId: Int, pluginId: Int) {
+        if (_focusedPluginId.value == pluginId) _focusedPluginId.value = null
+        updateBus(busId) { b ->
+            b.copy(fxPlugins = b.fxPlugins.filterNot { it.id == pluginId })
+        }
+        onToast("Bus plugin removed")
+    }
+
+    fun clearBusPlugins(busId: Int) {
+        _focusedPluginId.value = null
+        updateBus(busId) { it.copy(fxPlugins = emptyList()) }
+        onToast("Bus FX chain cleared")
+    }
+
+    fun setTrackOutputBus(trackId: Int, busId: Int?) {
+        val targetName = busId?.let { id -> _buses.value.firstOrNull { it.id == id }?.name } ?: "Master"
+        updateTrack(trackId, recordUndo = true) { it.copy(outputBusId = busId) }
+        onToast("Output -> $targetName")
+    }
+
+    fun setTrackBusSend(trackId: Int, busId: Int, amount: Float) {
+        val safe = amount.coerceIn(0f, 1f)
+        updateTrack(trackId, recordUndo = false) { t ->
+            val nextSends = if (safe <= 0.005f) t.busSends - busId else t.busSends + (busId to safe)
+            t.copy(busSends = nextSends)
+        }
+    }
+
+    fun toggleTrackBusPreFader(trackId: Int, busId: Int) {
+        updateTrack(trackId, recordUndo = false) { t ->
+            val next = if (busId in t.busPreFader) t.busPreFader - busId else t.busPreFader + busId
+            t.copy(busPreFader = next)
+        }
     }
 
     fun togglePluginEnabled(trackId: Int, pluginId: Int) {
@@ -1181,7 +1311,8 @@ class MultitrackDawController(
                         masterGainDb = _masterGainDb.value,
                         targetSampleRate = 48000,
                         masterFx = _masterFx.value,
-                        bpm = _bpm.value
+                        bpm = _bpm.value,
+                        buses = _buses.value
                     )
                     val stamp = SimpleDateFormat("MMM d HH:mm", Locale.US).format(Date())
                     val cfg = ExportSettings(format, 48000, BitDepth.PCM_24, ChannelMode.STEREO, 256, false)
@@ -1230,7 +1361,8 @@ class MultitrackDawController(
                             masterGainDb = 0f,
                             targetSampleRate = 48000,
                             masterFx = _masterFx.value.copy(masterBypass = true),
-                            bpm = _bpm.value
+                            bpm = _bpm.value,
+                            buses = _buses.value
                         )
                     }
                     val safeName = t.name.replace(Regex("[^A-Za-z0-9_ -]"), "_").take(24)

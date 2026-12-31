@@ -280,18 +280,18 @@ fun KobirProQFace(
                 CompactPill(if (selectedBand.dynSidechain) "EXT SC" else "INT SC", true, if (selectedBand.dynSidechain) LedGreenSafe else Color(0xFF94A3B8)) {
                     KobirProQStore.update(pluginId) { cur -> cur.copy(bands = cur.bands.map { if (it.id == selectedBand.id) it.copy(dynSidechain = !it.dynSidechain) else it }) }
                 }
-                RotaryKnob("TH", selectedBand.dynThresholdDb, -48f..0f, "${selectedBand.dynThresholdDb.roundToInt()}dB", { v ->
+                StudioKnob("TH", selectedBand.dynThresholdDb, -48f..0f, "${selectedBand.dynThresholdDb.roundToInt()}dB", { v ->
                     KobirProQStore.update(pluginId, false) { cur -> cur.copy(bands = cur.bands.map { if (it.id == selectedBand.id) it.copy(dynThresholdDb = v, dynEnabled = true) else it }) }
-                }, defaultValue = -22f, accentColor = Color(0xFF38BDF8), size = 34.dp)
-                RotaryKnob("RNG", selectedBand.dynRangeDb, -18f..18f, "${selectedBand.dynRangeDb.roundToInt()}dB", { v ->
+                }, defaultValue = -22f, accentColor = Color(0xFF38BDF8), size = 34.dp, unitHint = "dB")
+                StudioKnob("RNG", selectedBand.dynRangeDb, -18f..18f, "${selectedBand.dynRangeDb.roundToInt()}dB", { v ->
                     KobirProQStore.update(pluginId, false) { cur -> cur.copy(bands = cur.bands.map { if (it.id == selectedBand.id) it.copy(dynRangeDb = v, dynEnabled = true) else it }) }
-                }, defaultValue = -6f, accentColor = amberGold, size = 34.dp, bipolar = true)
-                RotaryKnob("ATT", selectedBand.dynAttackMs, 1f..100f, "${selectedBand.dynAttackMs.roundToInt()}ms", { v ->
+                }, defaultValue = -6f, accentColor = amberGold, size = 34.dp, bipolar = true, unitHint = "dB")
+                StudioKnob("ATT", selectedBand.dynAttackMs, 1f..100f, "${selectedBand.dynAttackMs.roundToInt()}ms", { v ->
                     KobirProQStore.update(pluginId, false) { cur -> cur.copy(bands = cur.bands.map { if (it.id == selectedBand.id) it.copy(dynAttackMs = v) else it }) }
-                }, defaultValue = 12f, accentColor = LedGreenSafe, size = 34.dp)
-                RotaryKnob("REL", selectedBand.dynReleaseMs, 15f..500f, "${selectedBand.dynReleaseMs.roundToInt()}ms", { v ->
+                }, defaultValue = 12f, accentColor = LedGreenSafe, size = 34.dp, unitHint = "ms")
+                StudioKnob("REL", selectedBand.dynReleaseMs, 15f..500f, "${selectedBand.dynReleaseMs.roundToInt()}ms", { v ->
                     KobirProQStore.update(pluginId, false) { cur -> cur.copy(bands = cur.bands.map { if (it.id == selectedBand.id) it.copy(dynReleaseMs = v) else it }) }
-                }, defaultValue = 140f, accentColor = Color(0xFFC084FC), size = 34.dp)
+                }, defaultValue = 140f, accentColor = Color(0xFFC084FC), size = 34.dp, unitHint = "ms")
             }
         }
 
@@ -327,22 +327,25 @@ fun KobirProQFace(
                     }
                 }
 
-                // Center: Matte-Silver Rotary Knobs (FREQ / GAIN / Q)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    RotaryKnob(
+                // Center: Smooth Zero-Lag Matte-Silver Rotary Knobs (tap value below to type!)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StudioKnob(
                         "FREQ", selectedBand.freqHz, 10f..30000f, formatProQFreq(selectedBand.freqHz),
                         { v -> KobirProQStore.update(pluginId, false) { cur -> cur.copy(bands = cur.bands.map { if (it.id == selectedBand.id) it.copy(freqHz = v) else it }) } },
-                        defaultValue = 1000f, accentColor = selectedBand.color(), size = 46.dp
+                        defaultValue = 1000f, accentColor = selectedBand.color(), size = 48.dp,
+                        style = StudioKnobStyle.PRO_Q_SILVER, logarithmic = true, unitHint = "Hz"
                     )
-                    RotaryKnob(
+                    StudioKnob(
                         "GAIN", selectedBand.gainDb, -30f..30f, "${if (selectedBand.gainDb >= 0f) "+" else ""}${"%.1f".format(selectedBand.gainDb)}dB",
                         { v -> KobirProQStore.update(pluginId, false) { cur -> cur.copy(bands = cur.bands.map { if (it.id == selectedBand.id) it.copy(gainDb = v) else it }) } },
-                        defaultValue = 0f, accentColor = Color(0xFFE2E8F0), size = 46.dp, bipolar = true
+                        defaultValue = 0f, accentColor = Color(0xFFE2E8F0), size = 48.dp,
+                        style = StudioKnobStyle.PRO_Q_SILVER, bipolar = true, unitHint = "dB"
                     )
-                    RotaryKnob(
+                    StudioKnob(
                         "Q", selectedBand.q, 0.025f..40f, "${"%.2f".format(selectedBand.q)}",
                         { v -> KobirProQStore.update(pluginId, false) { cur -> cur.copy(bands = cur.bands.map { if (it.id == selectedBand.id) it.copy(q = v) else it }) } },
-                        defaultValue = 1.0f, accentColor = amberGold, size = 46.dp
+                        defaultValue = 1.0f, accentColor = amberGold, size = 48.dp,
+                        style = StudioKnobStyle.PRO_Q_SILVER, logarithmic = true, unitHint = "Q"
                     )
                 }
 

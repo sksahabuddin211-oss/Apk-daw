@@ -1,6 +1,7 @@
 package com.example.audio
 
 const val MAX_FX_SLOTS = 10
+const val MAX_CUSTOM_BUSES = 8
 
 enum class DawToolMode(val label: String) {
     MOVE("Move"),
@@ -44,149 +45,57 @@ enum class KobirReverbMode(val label: String, val sizeScale: Float, val dampOffs
     SPRING("Spring", 0.50f, 0.16f, -3.5f)
 }
 
-enum class PluginBundle(val label: String) {
-    CLASSIC("Kobir Pro"),
-    KS_BANDIL("KS Pro")
-}
-
 enum class PluginCategory(val label: String) {
-    ALL("All effects"),
+    ALL("All plugins"),
     LAST_USED("Last used"),
-    DYNAMICS("Dynamics"),
     EQ_TONE("EQ & Tone"),
-    VOCAL("Vocal FX"),
-    SATURATION("Saturation"),
-    SPACE("Space & Width")
+    DYNAMICS("Dynamics"),
+    RESTORATION("AI Clean"),
+    ENHANCER("Air & Tone"),
+    SPACE("Reverb & Delay"),
+    MASTERING("Mastering")
 }
 
 /**
- * Curated PC-grade Vocal & Mastering Processing Suite (26 high-precision real-time plugins).
+ * Version 2 Flagship Studio Suite — Strictly 8 Ultra-Fast, Zero-Lag Real-Time Plugins
+ * (Kobir Pro-Q retained + 7 brand-new reference-grade studio processors).
  */
 enum class DawPluginType(
     val displayName: String,
     val shortCode: String,
     val category: String,
-    val group: PluginCategory,
-    val bundle: PluginBundle = PluginBundle.CLASSIC
+    val group: PluginCategory
 ) {
-    // Dynamics
-    GATE("Kobir Noise Gate", "Gate", "Vocal Gate", PluginCategory.DYNAMICS),
-    COMPRESSOR("Kobir Pro Comp", "LA-2A", "Optical Comp", PluginCategory.DYNAMICS),
-    KS_FET76("FET-76 Vocal Comp", "FET76", "Fast FET Comp", PluginCategory.DYNAMICS, PluginBundle.KS_BANDIL),
-    KS_MULTIBAND("3-Band Multiband", "MB-3", "Low/Mid/Hi Comp", PluginCategory.DYNAMICS, PluginBundle.KS_BANDIL),
-    KS_TRANSIENT("Transient Shaper", "Trans", "Attack & Sustain", PluginCategory.DYNAMICS, PluginBundle.KS_BANDIL),
-    KS_VOCAL_RIDER("Vocal Rider", "Rider", "Auto Leveler", PluginCategory.DYNAMICS, PluginBundle.KS_BANDIL),
-    LIMITER("True-Peak Limiter", "Limit", "Brickwall Lim", PluginCategory.DYNAMICS),
-
-    // EQ & Tone
     KOBIR_PRO_Q("Kobir Pro-Q", "Pro-Q", "24-Band Dyn/Lin EQ", PluginCategory.EQ_TONE),
-    EQ_4("Kobir Pro EQ", "EQ", "4-Band Param", PluginCategory.EQ_TONE),
-    KS_DYN_EQ("Dynamic EQ", "DynEQ", "Adaptive Dip", PluginCategory.EQ_TONE, PluginBundle.KS_BANDIL),
-    KS_SOOTHE_EQ("Soothe Harshness", "Soothe", "Resonance Tamer", PluginCategory.EQ_TONE, PluginBundle.KS_BANDIL),
-
-    // Vocal FX & Cleanup
-    AUTOTUNE("Kobir Auto-Pitch", "Pitch", "Auto-Tune", PluginCategory.VOCAL),
-    DE_ESSER("Kobir De-Esser", "DeEss", "Sibilance Ctrl", PluginCategory.VOCAL),
-    EXCITER("Kobir Vocal Air", "Air", "Presence Sheen", PluginCategory.VOCAL),
-    KS_DOUBLER("Vocal Doubler", "Doubl", "Chorus Thickener", PluginCategory.VOCAL, PluginBundle.KS_BANDIL),
-    KS_VOX_STRIP("Vox Channel Strip", "Strip", "All-in-One Vocal", PluginCategory.VOCAL, PluginBundle.KS_BANDIL),
-    KS_DEREVERB("De-Reverb Room", "DeRvb", "Tail Suppressor", PluginCategory.VOCAL, PluginBundle.KS_BANDIL),
-    KS_DEHUM("De-Hum 50/60 Hz", "DeHum", "Mains Notch", PluginCategory.VOCAL, PluginBundle.KS_BANDIL),
-    KS_DECLICK("De-Click & Pop", "DeClk", "Plosive Guard", PluginCategory.VOCAL, PluginBundle.KS_BANDIL),
-    KS_BREATH("Breath Control", "Brth", "Breath Tamer", PluginCategory.VOCAL, PluginBundle.KS_BANDIL),
-    KS_FORMANT("Formant & Harmony", "Frmnt", "Timbre & Voice", PluginCategory.VOCAL, PluginBundle.KS_BANDIL),
-
-    // Saturation
-    KS_TAPE_SAT("Tape Warmth", "Tape", "Analog 15/30 IPS", PluginCategory.SATURATION, PluginBundle.KS_BANDIL),
-    KS_SOFT_CLIP("Soft Clipper", "Clip", "Diode Saturator", PluginCategory.SATURATION, PluginBundle.KS_BANDIL),
-
-    // Space & Width
-    REVERB("Kobir Reverb", "Revrb", "Stereo Space", PluginCategory.SPACE),
-    KS_SHIMMER("Shimmer Reverb", "Shimr", "FDN Octave Tail", PluginCategory.SPACE, PluginBundle.KS_BANDIL),
-    DELAY("Kobir Echo Delay", "Delay", "Ping-Pong Echo", PluginCategory.SPACE),
-    KS_STEREO_WIDE("Vocal Widener", "Wide", "M/S + Haas", PluginCategory.SPACE, PluginBundle.KS_BANDIL)
+    KOBIR_PRO_DS("Kobir Pro-DS", "Pro-DS", "Intelligent De-Esser", PluginCategory.DYNAMICS),
+    KOBIR_CLARITY_AI("Kobir Clarity AI", "Clarity", "Neural Voice Clean", PluginCategory.RESTORATION),
+    KOBIR_TUBE_CL1B("Kobir Tube-CL1B", "CL 1B", "Optical Tube Comp", PluginCategory.DYNAMICS),
+    KOBIR_FRESH_AIR("Kobir Fresh Air", "FreshAir", "Dynamic Air Enhancer", PluginCategory.ENHANCER),
+    KOBIR_VINTAGE_VERB("Kobir VintageVerb", "V-Verb", "22-Algo FDN Reverb", PluginCategory.SPACE),
+    KOBIR_H_DELAY("Kobir H-Delay", "H-Delay", "Hybrid Analog Delay", PluginCategory.SPACE),
+    KOBIR_MASTER_LEVEL("Kobir MasterLevel", "MstrLvl", "LUFS True-Peak Lim", PluginCategory.MASTERING)
 }
 
 /**
- * One-tap studio-calibrated vocal processing chains for the 10-slot FX rack.
+ * One-tap studio-calibrated Version 2 vocal & mastering chains using the 8 flagship plugins.
  */
 enum class VocalChainPreset(val label: String) {
-    CLEAN_POP("POP"),
-    RAP_PUNCH("RAP"),
-    SHIMMER_AIR("AIR"),
-    LOFI_WARM("WARM"),
-    PODCAST("CAST"),
-    CLEANUP("CLEAN")
+    CLEAN_VOCAL("CLEAN"),
+    STUDIO_LEAD("LEAD"),
+    BROADCAST("RADIO"),
+    AUDIO_STORY("STORY"),
+    MASTER_BUS("MASTER")
 }
 
 /**
- * Single serial insert plugin slot on a track's 10-slot Audio Evolution-style FX Chain.
- * slotIndex (0..9) allows sparse placement & direct slot switching just like a hardware console.
+ * Single serial insert plugin slot on a track or custom bus 10-slot FX Chain.
  */
 data class DawFxPlugin(
     val id: Int,
     val type: DawPluginType,
     val enabled: Boolean = true,
     val slotIndex: Int = -1,
-    // Kobir Pro EQ (4-Band Parametric)
-    val hpfHz: Float = 75f,
-    val lowFreqHz: Float = 160f,
-    val lowDb: Float = 0f,
-    val midFreqHz: Float = 1400f,
-    val midQ: Float = 1.0f,
-    val midDb: Float = 0f,
-    val highFreqHz: Float = 6500f,
-    val highDb: Float = 0f,
-    // Noise Gate (with studio hysteresis & hold)
-    val gateThresholdDb: Float = -42f,
-    val gateReleaseMs: Float = 140f,
-    // Kobir Pro Comp (LA-2A Optical Leveling Amplifier)
-    val compThresholdDb: Float = -18f,
-    val compRatio: Float = 3.5f,
-    val compMakeupDb: Float = 2f,
-    val la2aPeakReduction: Float = 42f,
-    val la2aGain: Float = 54f,
-    val la2aLimitMode: Boolean = false,
-    val compVuShowOutput: Boolean = false,
-    // Kobir De-Esser (Split-Band Dynamic Sibilance Tamer)
-    val deEsserFreqHz: Float = 6200f,
-    val deEsserThresholdDb: Float = -24f,
-    val deEsserRangeDb: Float = 10f,
-    val deEsserListen: Boolean = false,
-    // Kobir Vocal Air (Harmonic Presence & Air Enhancer)
-    val airMidGain: Float = 0.28f,
-    val airHighGain: Float = 0.44f,
-    val airShimmer: Float = 0.25f,
-    // Kobir Auto-Pitch (Low-Latency Real-Time Vocal Pitch Correction)
-    val pitchKey: Int = 0,
-    val pitchScale: AutoTuneScale = AutoTuneScale.MINOR,
-    val pitchRetuneMs: Float = 18f,
-    val pitchHumanize: Float = 0.25f,
-    // Kobir Reverb (Algorithmic Stereo Reverb)
-    val reverbMode: KobirReverbMode = KobirReverbMode.VOCAL_AIR,
-    val reverbDecay: Float = 0.62f,
-    val reverbPreDelayMs: Float = 22f,
-    val reverbDamping: Float = 0.36f,
-    // Drive / Saturation
-    val driveAmount: Float = 0.35f,
-    // Legacy mod fields retained for compatibility
-    val modRateHz: Float = 1.2f,
-    val modDepth: Float = 0.45f,
-    // Echo Delay
-    val delayTimeMs: Float = 280f,
-    val delayFeedback: Float = 0.35f,
-    val delayTempoSync: Boolean = false,
-    // Peak Limiter
-    val limiterCeilingDb: Float = -0.8f,
-    // Shared Wet/Dry Mix for time/color effects
-    val mix: Float = 0.35f,
-    // KS Pro Parameters (FET-76, Soothe, Dyn-EQ, Tape Warmth, Stereo Widener)
-    val ksParamA: Float = 0.45f,
-    val ksParamB: Float = 0.40f,
-    val ksParamC: Float = 0.50f,
-    val ksParamD: Float = 0.35f,
-    val ksMode: Int = 0,
-    val ksFlag: Boolean = false
+    val mix: Float = 1.0f
 )
 
 /**
@@ -199,6 +108,42 @@ data class DawTrackFx(
     val highDb: Float = 0f,
     val reverbSend: Float = 0f
 )
+
+/**
+ * Custom FX / Mix Bus channel that holds up to 10 flagship plugins.
+ * Tracks can either Send (pre/post fader) to a Bus OR route their main output directly into it.
+ */
+data class DawBus(
+    val id: Int,
+    val name: String,
+    val colorIndex: Int = 2,
+    val gainDb: Float = 0f,
+    val pan: Float = 0f,
+    val muted: Boolean = false,
+    val solo: Boolean = false,
+    val fxPlugins: List<DawFxPlugin> = emptyList()
+) {
+    val activePluginCount: Int
+        get() = fxPlugins.count { it.enabled }
+
+    fun fxSlotsArray(): List<DawFxPlugin?> {
+        val slots = MutableList<DawFxPlugin?>(MAX_FX_SLOTS) { null }
+        val unslotted = mutableListOf<DawFxPlugin>()
+        for (p in fxPlugins) {
+            if (p.slotIndex in 0 until MAX_FX_SLOTS && slots[p.slotIndex] == null) {
+                slots[p.slotIndex] = p
+            } else {
+                unslotted.add(p)
+            }
+        }
+        var cursor = 0
+        for (p in unslotted) {
+            while (cursor < MAX_FX_SLOTS && slots[cursor] != null) cursor++
+            if (cursor < MAX_FX_SLOTS) slots[cursor] = p
+        }
+        return slots
+    }
+}
 
 /**
  * Master Bus FX & customizable shared Aux Reverb & Aux Delay Return buses.
@@ -240,9 +185,7 @@ data class DawMasterFx(
     val delayPingPong: Boolean = true,
     val delayLowCutHz: Float = 220f,
     val delayHighCutHz: Float = 4800f
-) {
-    // Keep clean boolean property convenience for older callers via helper extension below if needed
-}
+)
 
 /**
  * Non-destructive clip placed on a multitrack DAW timeline.
@@ -281,18 +224,22 @@ data class DawTrack(
     val fxPlugins: List<DawFxPlugin> = emptyList(),
     val reverbSend: Float = fx.reverbSend,
     val delaySend: Float = 0f,
+    /** Flexible routing to custom user buses: busId -> send amount (0f..1f). */
+    val busSends: Map<Int, Float> = emptyMap(),
+    /** Bus IDs that receive pre-fader audio instead of post-fader audio. */
+    val busPreFader: Set<Int> = emptySet(),
+    /** Direct output routing destination: null = Master Stereo Out, otherwise target custom Bus ID. */
+    val outputBusId: Int? = null,
     val automationPoints: List<AutomationPoint> = emptyList(),
     val clips: List<DawClip> = emptyList()
 ) {
     val activePluginCount: Int
         get() = fxPlugins.count { it.enabled } +
-            (if (fx.eqEnabled && fxPlugins.none { it.type == DawPluginType.EQ_4 }) 1 else 0) +
+            (if (fx.eqEnabled) 1 else 0) +
             (if (reverbSend > 0.01f) 1 else 0) +
-            (if (delaySend > 0.01f) 1 else 0)
+            (if (delaySend > 0.01f) 1 else 0) +
+            busSends.values.count { it > 0.01f }
 
-    /**
-     * Returns a fixed 10-element view of the track's insert FX chain for the AE-style wired grid.
-     */
     fun fxSlotsArray(): List<DawFxPlugin?> {
         val slots = MutableList<DawFxPlugin?>(MAX_FX_SLOTS) { null }
         val unslotted = mutableListOf<DawFxPlugin>()
@@ -317,6 +264,9 @@ data class DawMeterSnapshot(
     val trackPeakL: Map<Int, Float> = emptyMap(),
     val trackPeakR: Map<Int, Float> = emptyMap(),
     val trackGrDb: Map<Int, Float> = emptyMap(),
+    val busPeakL: Map<Int, Float> = emptyMap(),
+    val busPeakR: Map<Int, Float> = emptyMap(),
+    val busGrDb: Map<Int, Float> = emptyMap(),
     val pluginGrDb: Map<Int, Float> = emptyMap(),
     val pluginOutDb: Map<Int, Float> = emptyMap(),
     val masterPeakL: Float = -60f,

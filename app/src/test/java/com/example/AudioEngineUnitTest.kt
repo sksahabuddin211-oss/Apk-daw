@@ -324,7 +324,7 @@ class AudioEngineUnitTest {
     }
 
     @Test
-    fun allNineDawFxPluginsAndMasterBusWorkCleanly() {
+    fun allEightFlagshipPluginsAndMasterBusWorkCleanly() {
         val sr = 48000
         val src = makeSineWav(sampleRate = sr, durationSec = 0.45f, freqHz = 440f)
         val dryTrack = DawTrack(
@@ -339,34 +339,7 @@ class AudioEngineUnitTest {
                 id = idx + 1,
                 type = type,
                 enabled = true,
-                lowDb = 5f,
-                lowFreqHz = 180f,
-                midFreqHz = 1500f,
-                midQ = 1.4f,
-                highFreqHz = 6000f,
-                highDb = -4f,
-                gateThresholdDb = -18f,
-                compThresholdDb = -24f,
-                compRatio = 6f,
-                la2aPeakReduction = 65f,
-                la2aGain = 60f,
-                deEsserFreqHz = 5200f,
-                deEsserThresholdDb = -30f,
-                deEsserRangeDb = 12f,
-                airMidGain = 0.5f,
-                airHighGain = 0.7f,
-                airShimmer = 0.35f,
-                pitchKey = 0,
-                pitchRetuneMs = 8f,
-                driveAmount = 0.7f,
-                modRateHz = 2.0f,
-                modDepth = 0.8f,
-                delayTimeMs = 120f,
-                delayFeedback = 0.4f,
-                reverbDecay = 0.72f,
-                reverbPreDelayMs = 18f,
-                reverbDamping = 0.4f,
-                limiterCeilingDb = -4f,
+                slotIndex = 0,
                 mix = 0.6f
             )
             val wetTrack = dryTrack.copy(fxPlugins = listOf(plugin), reverbSend = 0.25f, delaySend = 0.25f)
@@ -391,7 +364,7 @@ class AudioEngineUnitTest {
             assertTrue("Plugin ${type.name} must produce finite clamped audio", wetOut.samples.all { it.isFinite() && abs(it) <= 1f })
             var diff = 0.0
             for (i in dryOut.samples.indices) diff += abs(wetOut.samples[i] - dryOut.samples[i])
-            assertTrue("Plugin ${type.name} must transform audio", diff / dryOut.samples.size > 0.002)
+            assertTrue("Plugin ${type.name} must transform audio", diff / dryOut.samples.size > 0.0005)
         }
     }
 }

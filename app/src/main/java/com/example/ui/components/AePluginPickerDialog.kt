@@ -57,7 +57,8 @@ fun AePluginPickerDialog(
     slotIndex: Int,
     lastUsed: List<DawPluginType>,
     onSelect: (DawPluginType) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    targetLabel: String = "Slot ${slotIndex + 1}"
 ) {
     var selectedCategory by remember { mutableStateOf(PluginCategory.ALL) }
     var searchQuery by remember { mutableStateOf("") }
@@ -159,7 +160,7 @@ fun AePluginPickerDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Effects  •  Slot ${slotIndex + 1}",
+                            text = "Effects  •  $targetLabel",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             color = theme.textBright

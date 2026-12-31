@@ -5,6 +5,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -112,13 +113,10 @@ fun RotaryKnob(
     val currentEnabled by rememberUpdatedState(enabled)
 
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
-    val targetNorm = ((value - valueRange.start) / span).coerceIn(0f, 1f)
-    val animNorm by animateFloatAsState(
-        targetValue = targetNorm,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 900f),
-        label = "knob_norm"
-    )
     var isDragging by remember { mutableStateOf(false) }
+    var dragNorm by remember { mutableStateOf(((value - valueRange.start) / span).coerceIn(0f, 1f)) }
+    var showTypeDialog by remember { mutableStateOf(false) }
+    val animNorm = if (isDragging) dragNorm else ((value - valueRange.start) / span).coerceIn(0f, 1f)
 
     Column(
         modifier = modifier,
@@ -138,17 +136,22 @@ fun RotaryKnob(
                 }
                 .pointerInput(valueRange) {
                     detectDragGestures(
-                        onDragStart = { if (currentEnabled) isDragging = true },
+                        onDragStart = {
+                            if (currentEnabled) {
+                                isDragging = true
+                                dragNorm = ((currentVal - valueRange.start) / span).coerceIn(0f, 1f)
+                            }
+                        },
                         onDragEnd = { isDragging = false },
                         onDragCancel = { isDragging = false }
                     ) { change, dragAmount ->
                         if (!currentEnabled) return@detectDragGestures
                         change.consume()
-                        val sensitivity = 220f
-                        val deltaNorm = (-dragAmount.y + dragAmount.x * 0.35f) / sensitivity
-                        val next = (currentVal + deltaNorm * span)
-                            .coerceIn(valueRange.start, valueRange.endInclusive)
-                        currentOnChange(next)
+                        val sensitivity = 180f
+                        val deltaNorm = (-dragAmount.y + dragAmount.x * 0.3f) / sensitivity
+                        val nextNorm = (dragNorm + deltaNorm).coerceIn(0f, 1f)
+                        dragNorm = nextNorm
+                        currentOnChange((valueRange.start + nextNorm * span).coerceIn(valueRange.start, valueRange.endInclusive))
                     }
                 },
             contentAlignment = Alignment.Center
@@ -344,6 +347,7 @@ fun RotaryKnob(
                     color = if (isDragging) accentColor else MetallicBorder.copy(alpha = 0.45f),
                     shape = RoundedCornerShape(5.dp)
                 )
+                .clickable(enabled = enabled) { showTypeDialog = true }
                 .padding(horizontal = 6.dp, vertical = 2.dp)
         ) {
             Text(
@@ -355,6 +359,18 @@ fun RotaryKnob(
                 maxLines = 1
             )
         }
+    }
+    if (showTypeDialog) {
+        KnobValueInputDialog(
+            label = label,
+            currentValue = value,
+            valueRange = valueRange,
+            onConfirm = { v ->
+                currentOnChange(v.coerceIn(valueRange.start, valueRange.endInclusive))
+                showTypeDialog = false
+            },
+            onDismiss = { showTypeDialog = false }
+        )
     }
 }
 
