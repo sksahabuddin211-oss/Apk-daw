@@ -606,6 +606,65 @@ class MultitrackDawController(
         onToast("Plugin removed")
     }
 
+    fun clearTrackPlugins(trackId: Int) {
+        _focusedPluginId.value = null
+        updateTrack(trackId, recordUndo = true) { t ->
+            t.copy(fxPlugins = emptyList())
+        }
+        onToast("FX chain cleared")
+    }
+
+    fun applyVocalChainPreset(trackId: Int, preset: com.example.audio.VocalChainPreset) {
+        val list = when (preset) {
+            com.example.audio.VocalChainPreset.CLEAN_POP -> listOf(
+                DawFxPlugin(nextPluginId++, DawPluginType.GATE, slotIndex = 0, gateThresholdDb = -46f),
+                DawFxPlugin(nextPluginId++, DawPluginType.EQ_4, slotIndex = 1, hpfHz = 85f, lowDb = -1.5f, midFreqHz = 350f, midDb = -2f, highFreqHz = 8500f, highDb = 2.5f),
+                DawFxPlugin(nextPluginId++, DawPluginType.COMPRESSOR, slotIndex = 2, la2aPeakReduction = 48f, la2aGain = 56f),
+                DawFxPlugin(nextPluginId++, DawPluginType.DE_ESSER, slotIndex = 3, deEsserFreqHz = 6400f, deEsserThresholdDb = -24f),
+                DawFxPlugin(nextPluginId++, DawPluginType.KS_DOUBLER, slotIndex = 4, ksParamA = 0.25f, ksParamB = 0.28f, ksParamC = 0.4f, ksParamD = 0.22f),
+                DawFxPlugin(nextPluginId++, DawPluginType.REVERB, slotIndex = 5, reverbMode = com.example.audio.KobirReverbMode.VOCAL_AIR, reverbDecay = 0.58f, mix = 0.26f)
+            )
+            com.example.audio.VocalChainPreset.RAP_PUNCH -> listOf(
+                DawFxPlugin(nextPluginId++, DawPluginType.GATE, slotIndex = 0, gateThresholdDb = -42f),
+                DawFxPlugin(nextPluginId++, DawPluginType.KS_FET76, slotIndex = 1, ksParamA = 0.62f, ksParamB = 0.52f, ksParamC = 0.72f, ksParamD = 0.65f, ksMode = 1),
+                DawFxPlugin(nextPluginId++, DawPluginType.KS_TRANSIENT, slotIndex = 2, ksParamA = 0.68f, ksParamB = 0.42f, ksParamD = 0.5f),
+                DawFxPlugin(nextPluginId++, DawPluginType.KS_SOOTHE_EQ, slotIndex = 3, ksParamA = 0.45f, ksParamB = 0.55f, ksParamC = 0.52f),
+                DawFxPlugin(nextPluginId++, DawPluginType.KS_SOFT_CLIP, slotIndex = 4, ksParamA = 0.28f, ksParamB = 0.90f, ksParamD = 0.45f),
+                DawFxPlugin(nextPluginId++, DawPluginType.DELAY, slotIndex = 5, delayTempoSync = true, delayFeedback = 0.28f, mix = 0.18f)
+            )
+            com.example.audio.VocalChainPreset.SHIMMER_AIR -> listOf(
+                DawFxPlugin(nextPluginId++, DawPluginType.KS_VOX_STRIP, slotIndex = 0, ksParamA = 0.42f, ksParamB = 0.45f, ksParamC = 0.68f, ksParamD = 0.25f),
+                DawFxPlugin(nextPluginId++, DawPluginType.KS_MULTIBAND, slotIndex = 1, ksParamA = 0.40f, ksParamB = 0.48f, ksParamC = 0.55f, ksParamD = 0.42f),
+                DawFxPlugin(nextPluginId++, DawPluginType.EXCITER, slotIndex = 2, airMidGain = 0.35f, airHighGain = 0.60f, airShimmer = 0.4f, mix = 0.45f),
+                DawFxPlugin(nextPluginId++, DawPluginType.KS_SHIMMER, slotIndex = 3, ksParamA = 0.55f, ksParamB = 0.68f, ksParamC = 0.38f, ksParamD = 0.36f)
+            )
+            com.example.audio.VocalChainPreset.LOFI_WARM -> listOf(
+                DawFxPlugin(nextPluginId++, DawPluginType.KS_TAPE_SAT, slotIndex = 0, ksParamA = 0.58f, ksParamB = 0.56f, ksParamD = 0.52f, ksMode = 0),
+                DawFxPlugin(nextPluginId++, DawPluginType.EQ_4, slotIndex = 1, hpfHz = 140f, lowDb = 2f, midFreqHz = 1200f, midDb = 1.5f, highFreqHz = 5200f, highDb = -4.5f),
+                DawFxPlugin(nextPluginId++, DawPluginType.KS_DOUBLER, slotIndex = 2, ksParamA = 0.42f, ksParamB = 0.22f, ksParamC = 0.55f, ksParamD = 0.32f),
+                DawFxPlugin(nextPluginId++, DawPluginType.REVERB, slotIndex = 3, reverbMode = com.example.audio.KobirReverbMode.CHAMBER, reverbDecay = 0.65f, mix = 0.32f)
+            )
+            com.example.audio.VocalChainPreset.PODCAST -> listOf(
+                DawFxPlugin(nextPluginId++, DawPluginType.GATE, slotIndex = 0, gateThresholdDb = -48f),
+                DawFxPlugin(nextPluginId++, DawPluginType.KS_VOX_STRIP, slotIndex = 1, ksParamA = 0.36f, ksParamB = 0.52f, ksParamC = 0.58f, ksParamD = 0.18f),
+                DawFxPlugin(nextPluginId++, DawPluginType.KS_MULTIBAND, slotIndex = 2, ksParamA = 0.52f, ksParamB = 0.45f, ksParamC = 0.42f, ksParamD = 0.48f),
+                DawFxPlugin(nextPluginId++, DawPluginType.LIMITER, slotIndex = 3, limiterCeilingDb = -1.0f)
+            )
+            com.example.audio.VocalChainPreset.CLEANUP -> listOf(
+                DawFxPlugin(nextPluginId++, DawPluginType.KS_DEHUM, slotIndex = 0, ksMode = 0, ksParamA = 0.55f, ksParamB = 0.90f, ksFlag = true),
+                DawFxPlugin(nextPluginId++, DawPluginType.KS_DECLICK, slotIndex = 1, ksParamA = 0.60f, ksParamB = 0.65f, ksParamC = 1.0f),
+                DawFxPlugin(nextPluginId++, DawPluginType.KS_DEREVERB, slotIndex = 2, ksParamA = 0.60f, ksParamB = 0.52f, ksParamC = 0.48f, ksParamD = 0.85f, ksFlag = true),
+                DawFxPlugin(nextPluginId++, DawPluginType.KS_BREATH, slotIndex = 3, ksParamA = 0.52f, ksParamB = 0.50f, ksParamC = 0.40f),
+                DawFxPlugin(nextPluginId++, DawPluginType.KS_VOCAL_RIDER, slotIndex = 4, ksParamA = 0.52f, ksParamB = 0.60f, ksParamC = 0.50f, ksParamD = 0.42f)
+            )
+        }
+        _focusedPluginId.value = null
+        updateTrack(trackId, recordUndo = true) { t ->
+            t.copy(fxPlugins = list)
+        }
+        onToast("Loaded ${preset.label} vocal chain (${list.size} plugins)")
+    }
+
     fun togglePluginEnabled(trackId: Int, pluginId: Int) {
         updateTrack(trackId, recordUndo = false) { t ->
             t.copy(fxPlugins = t.fxPlugins.map { if (it.id == pluginId) it.copy(enabled = !it.enabled) else it })
@@ -983,6 +1042,55 @@ class MultitrackDawController(
         }
     }
 
+    /**
+     * Non-destructively trims leading & trailing room silence below -42 dBFS with 45ms breathing pad.
+     */
+    fun trimSilenceSelectedClip(thresholdDb: Float = -42f) {
+        val (trackId, clip) = findSelectedClip() ?: run {
+            onToast("Select a clip first")
+            return
+        }
+        val wav = clip.wav
+        val sr = wav.sampleRate.toFloat()
+        val ch = wav.channels.coerceAtLeast(1)
+        val totalFrames = wav.frameCount
+        if (totalFrames < 1024) return
+        val thresh = com.example.audio.DspEngine.dbToLinear(thresholdDb)
+        var first = 0
+        while (first < totalFrames) {
+            val base = first * ch
+            var pk = 0f
+            for (c in 0 until ch) {
+                val a = kotlin.math.abs(wav.samples[base + c])
+                if (a > pk) pk = a
+            }
+            if (pk >= thresh) break
+            first++
+        }
+        var last = totalFrames - 1
+        while (last > first) {
+            val base = last * ch
+            var pk = 0f
+            for (c in 0 until ch) {
+                val a = kotlin.math.abs(wav.samples[base + c])
+                if (a > pk) pk = a
+            }
+            if (pk >= thresh) break
+            last--
+        }
+        val pad = (0.045f * sr).toInt()
+        val trimInMs = ((first - pad).coerceAtLeast(0) * 1000L) / wav.sampleRate
+        val trimOutMs = ((last + pad).coerceAtMost(totalFrames) * 1000L) / wav.sampleRate
+        if (trimOutMs - trimInMs < 80L) {
+            onToast("No clear silence found to trim")
+            return
+        }
+        updateTrack(trackId, recordUndo = true) { t ->
+            t.copy(clips = t.clips.map { if (it.id == clip.id) it.copy(trimInMs = trimInMs, trimOutMs = trimOutMs) else it })
+        }
+        onToast("Auto-trimmed silence (${trimInMs}ms → ${trimOutMs}ms)")
+    }
+
     fun pitchShiftSelectedClip(semitones: Float) {
         val (trackId, clip) = findSelectedClip() ?: return
         scope.launch {
@@ -1091,6 +1199,53 @@ class MultitrackDawController(
                 }
             } catch (e: Exception) {
                 onToast("Export failed: ${e.localizedMessage ?: "error"}")
+            } finally {
+                _isExporting.value = false
+            }
+        }
+    }
+
+    /**
+     * Exports every non-empty track as an individual 24-bit WAV stem processed through its own FX rack.
+     */
+    fun exportStems() {
+        val nonEmpty = _tracks.value.filter { it.clips.isNotEmpty() }
+        if (nonEmpty.isEmpty()) {
+            onToast("Add at least one audio clip first")
+            return
+        }
+        if (_isExporting.value) return
+        _isExporting.value = true
+        engine.pause()
+        scope.launch {
+            var exportedCount = 0
+            try {
+                val stamp = SimpleDateFormat("MMM d HH:mm", Locale.US).format(Date())
+                val dir = File(appContext.filesDir, "recordings").apply { mkdirs() }
+                for (t in nonEmpty) {
+                    val stemTracks = _tracks.value.map { it.copy(solo = it.id == t.id, muted = it.id != t.id) }
+                    val wav = withContext(Dispatchers.IO) {
+                        MultitrackDawEngine.renderMixdown(
+                            tracks = stemTracks,
+                            masterGainDb = 0f,
+                            targetSampleRate = 48000,
+                            masterFx = _masterFx.value.copy(masterBypass = true),
+                            bpm = _bpm.value
+                        )
+                    }
+                    val safeName = t.name.replace(Regex("[^A-Za-z0-9_ -]"), "_").take(24)
+                    val cfg = ExportSettings(ExportFormat.WAV, 48000, BitDepth.PCM_24, ChannelMode.STEREO, 256, false)
+                    withContext(Dispatchers.IO) {
+                        ExportManager.exportAudio(appContext, wav, "Stem $safeName $stamp", cfg)
+                    }
+                    val file = File(dir, "kobir_stem_${t.id}_${System.currentTimeMillis()}.wav")
+                    withContext(Dispatchers.IO) { WavCodec.writeWav(file, wav, BitDepth.PCM_16) }
+                    onSaveMasterTake("Stem: ${t.name}", file, wav)
+                    exportedCount++
+                }
+                onToast("Exported $exportedCount stem WAV file(s) to Library")
+            } catch (e: Exception) {
+                onToast("Stem export failed: ${e.localizedMessage ?: "error"}")
             } finally {
                 _isExporting.value = false
             }

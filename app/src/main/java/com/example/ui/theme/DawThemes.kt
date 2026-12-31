@@ -12,6 +12,10 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 enum class DawThemeMode(val label: String, val shortBadge: String) {
     LOGIC_PRO("Logic Pro", "LOGIC"),
+    OLED_PROQ("OLED Pro-Q", "OLED"),
+    ABLETON_EMBER("Ableton Ember", "EMBER"),
+    WAVES_OBSIDIAN("Waves Obsidian", "WAVES"),
+    UAD_AMBER("UAD Console", "UAD"),
     MIDNIGHT_GOLD("Midnight Gold", "GOLD"),
     NEVE_PLATINUM("Neve Platinum", "NEVE")
 }
@@ -127,8 +131,126 @@ val NevePlatinumPalette = DawThemePalette(
     timelineLaneAlt = Color(0xFF121B29)
 )
 
+/**
+ * Research-Backed OLED Pro-Q Theme: True OLED black void, crisp studio slate canvas,
+ * glowing FabFilter cyan active controls, emerald DSP meters, and wireframe dividers.
+ */
+val OledProQPalette = DawThemePalette(
+    mode = DawThemeMode.OLED_PROQ,
+    bgVoid = Color(0xFF090A0F),
+    bgCharcoal = Color(0xFF12151C),
+    rackWell = Color(0xFF0B0D12),
+    panelDark = Color(0xFF171B24),
+    panelMid = Color(0xFF1A1E29),
+    panelLight = Color(0xFF232938),
+    headerTop = Color(0xFF1E2432),
+    headerBottom = Color(0xFF11141C),
+    border = Color(0xFF2A3042),
+    borderSoft = Color(0xFF1F2433),
+    textBright = Color(0xFFE2E6EE),
+    textMid = Color(0xFFB3BCCF),
+    textDim = Color(0xFF7C859E),
+    accent = Color(0xFF00E5FF),
+    accentSoft = Color(0xFF66F0FF),
+    accentDim = Color(0xFF0A3A47),
+    meterGood = Color(0xFF10B981),
+    meterWarn = Color(0xFFFF7A00),
+    meterClip = Color(0xFFFF3366),
+    navBarBg = Color(0xFF0D0F16),
+    timelineLaneAlt = Color(0xFF151922)
+)
+
+/**
+ * Industrial Ableton Ember Theme: Matte dark graphite workspace with warm sunset amber
+ * and violet modulation accents designed for zero eye strain during long mix sessions.
+ */
+val AbletonEmberPalette = DawThemePalette(
+    mode = DawThemeMode.ABLETON_EMBER,
+    bgVoid = Color(0xFF111216),
+    bgCharcoal = Color(0xFF181A1F),
+    rackWell = Color(0xFF121418),
+    panelDark = Color(0xFF1E2026),
+    panelMid = Color(0xFF262932),
+    panelLight = Color(0xFF313540),
+    headerTop = Color(0xFF2C2926),
+    headerBottom = Color(0xFF191A1F),
+    border = Color(0xFF3D3F49),
+    borderSoft = Color(0xFF2A2C34),
+    textBright = Color(0xFFF0F1F5),
+    textMid = Color(0xFFC4C7D1),
+    textDim = Color(0xFF838896),
+    accent = Color(0xFFFF7A00),
+    accentSoft = Color(0xFFFFAD5C),
+    accentDim = Color(0xFF4A2708),
+    meterGood = Color(0xFF10B981),
+    meterWarn = Color(0xFFFBBF24),
+    meterClip = Color(0xFFFF3366),
+    navBarBg = Color(0xFF14151A),
+    timelineLaneAlt = Color(0xFF1B1D23)
+)
+
+/**
+ * Waves Obsidian Theme: Matte brushed gunmetal with crisp electric indigo & champagne LED highlights.
+ */
+val WavesObsidianPalette = DawThemePalette(
+    mode = DawThemeMode.WAVES_OBSIDIAN,
+    bgVoid = Color(0xFF0A0C12),
+    bgCharcoal = Color(0xFF131620),
+    rackWell = Color(0xFF0E1018),
+    panelDark = Color(0xFF1A1E2B),
+    panelMid = Color(0xFF232838),
+    panelLight = Color(0xFF2F3549),
+    headerTop = Color(0xFF2B3145),
+    headerBottom = Color(0xFF151822),
+    border = Color(0xFF424B66),
+    borderSoft = Color(0xFF2B3246),
+    textBright = Color(0xFFF1F5FF),
+    textMid = Color(0xFFC4CBE0),
+    textDim = Color(0xFF838CA8),
+    accent = Color(0xFF6366F1),
+    accentSoft = Color(0xFFA5B4FC),
+    accentDim = Color(0xFF242654),
+    meterGood = Color(0xFF22C55E),
+    meterWarn = Color(0xFFEAB308),
+    meterClip = Color(0xFFEF4444),
+    navBarBg = Color(0xFF10131B),
+    timelineLaneAlt = Color(0xFF151924)
+)
+
+/**
+ * UAD Console Theme: Brushed analog charcoal faceplate with classic warm VU amber & crimson peak lamps.
+ */
+val UadAmberPalette = DawThemePalette(
+    mode = DawThemeMode.UAD_AMBER,
+    bgVoid = Color(0xFF0E0D0C),
+    bgCharcoal = Color(0xFF181614),
+    rackWell = Color(0xFF12100E),
+    panelDark = Color(0xFF211E1B),
+    panelMid = Color(0xFF2B2723),
+    panelLight = Color(0xFF38332E),
+    headerTop = Color(0xFF352E28),
+    headerBottom = Color(0xFF1A1714),
+    border = Color(0xFF594D42),
+    borderSoft = Color(0xFF3A322B),
+    textBright = Color(0xFFFFF4E6),
+    textMid = Color(0xFFD6C7B5),
+    textDim = Color(0xFF998A7A),
+    accent = Color(0xFFF59E0B),
+    accentSoft = Color(0xFFFCD34D),
+    accentDim = Color(0xFF4A3107),
+    meterGood = Color(0xFF34D399),
+    meterWarn = Color(0xFFFB923C),
+    meterClip = Color(0xFFF43F5E),
+    navBarBg = Color(0xFF141210),
+    timelineLaneAlt = Color(0xFF1B1815)
+)
+
 fun paletteForTheme(mode: DawThemeMode): DawThemePalette = when (mode) {
     DawThemeMode.LOGIC_PRO -> LogicProPalette
+    DawThemeMode.OLED_PROQ -> OledProQPalette
+    DawThemeMode.ABLETON_EMBER -> AbletonEmberPalette
+    DawThemeMode.WAVES_OBSIDIAN -> WavesObsidianPalette
+    DawThemeMode.UAD_AMBER -> UadAmberPalette
     DawThemeMode.MIDNIGHT_GOLD -> MidnightGoldPalette
     DawThemeMode.NEVE_PLATINUM -> NevePlatinumPalette
 }

@@ -60,7 +60,7 @@ enum class PluginCategory(val label: String) {
 }
 
 /**
- * Curated PC-grade Essential Vocal Processing Suite (14 zero-clutter high-precision plugins).
+ * Curated PC-grade Vocal & Mastering Processing Suite (26 high-precision real-time plugins).
  */
 enum class DawPluginType(
     val displayName: String,
@@ -73,6 +73,9 @@ enum class DawPluginType(
     GATE("Kobir Noise Gate", "Gate", "Vocal Gate", PluginCategory.DYNAMICS),
     COMPRESSOR("Kobir Pro Comp", "LA-2A", "Optical Comp", PluginCategory.DYNAMICS),
     KS_FET76("FET-76 Vocal Comp", "FET76", "Fast FET Comp", PluginCategory.DYNAMICS, PluginBundle.KS_BANDIL),
+    KS_MULTIBAND("3-Band Multiband", "MB-3", "Low/Mid/Hi Comp", PluginCategory.DYNAMICS, PluginBundle.KS_BANDIL),
+    KS_TRANSIENT("Transient Shaper", "Trans", "Attack & Sustain", PluginCategory.DYNAMICS, PluginBundle.KS_BANDIL),
+    KS_VOCAL_RIDER("Vocal Rider", "Rider", "Auto Leveler", PluginCategory.DYNAMICS, PluginBundle.KS_BANDIL),
     LIMITER("True-Peak Limiter", "Limit", "Brickwall Lim", PluginCategory.DYNAMICS),
 
     // EQ & Tone
@@ -80,18 +83,39 @@ enum class DawPluginType(
     KS_DYN_EQ("Dynamic EQ", "DynEQ", "Adaptive Dip", PluginCategory.EQ_TONE, PluginBundle.KS_BANDIL),
     KS_SOOTHE_EQ("Soothe Harshness", "Soothe", "Resonance Tamer", PluginCategory.EQ_TONE, PluginBundle.KS_BANDIL),
 
-    // Vocal FX
+    // Vocal FX & Cleanup
     AUTOTUNE("Kobir Auto-Pitch", "Pitch", "Auto-Tune", PluginCategory.VOCAL),
     DE_ESSER("Kobir De-Esser", "DeEss", "Sibilance Ctrl", PluginCategory.VOCAL),
     EXCITER("Kobir Vocal Air", "Air", "Presence Sheen", PluginCategory.VOCAL),
+    KS_DOUBLER("Vocal Doubler", "Doubl", "Chorus Thickener", PluginCategory.VOCAL, PluginBundle.KS_BANDIL),
+    KS_VOX_STRIP("Vox Channel Strip", "Strip", "All-in-One Vocal", PluginCategory.VOCAL, PluginBundle.KS_BANDIL),
+    KS_DEREVERB("De-Reverb Room", "DeRvb", "Tail Suppressor", PluginCategory.VOCAL, PluginBundle.KS_BANDIL),
+    KS_DEHUM("De-Hum 50/60 Hz", "DeHum", "Mains Notch", PluginCategory.VOCAL, PluginBundle.KS_BANDIL),
+    KS_DECLICK("De-Click & Pop", "DeClk", "Plosive Guard", PluginCategory.VOCAL, PluginBundle.KS_BANDIL),
+    KS_BREATH("Breath Control", "Brth", "Breath Tamer", PluginCategory.VOCAL, PluginBundle.KS_BANDIL),
+    KS_FORMANT("Formant & Harmony", "Frmnt", "Timbre & Voice", PluginCategory.VOCAL, PluginBundle.KS_BANDIL),
 
     // Saturation
     KS_TAPE_SAT("Tape Warmth", "Tape", "Analog 15/30 IPS", PluginCategory.SATURATION, PluginBundle.KS_BANDIL),
+    KS_SOFT_CLIP("Soft Clipper", "Clip", "Diode Saturator", PluginCategory.SATURATION, PluginBundle.KS_BANDIL),
 
     // Space & Width
     REVERB("Kobir Reverb", "Revrb", "Stereo Space", PluginCategory.SPACE),
+    KS_SHIMMER("Shimmer Reverb", "Shimr", "FDN Octave Tail", PluginCategory.SPACE, PluginBundle.KS_BANDIL),
     DELAY("Kobir Echo Delay", "Delay", "Ping-Pong Echo", PluginCategory.SPACE),
     KS_STEREO_WIDE("Vocal Widener", "Wide", "M/S + Haas", PluginCategory.SPACE, PluginBundle.KS_BANDIL)
+}
+
+/**
+ * One-tap studio-calibrated vocal processing chains for the 10-slot FX rack.
+ */
+enum class VocalChainPreset(val label: String) {
+    CLEAN_POP("POP"),
+    RAP_PUNCH("RAP"),
+    SHIMMER_AIR("AIR"),
+    LOFI_WARM("WARM"),
+    PODCAST("CAST"),
+    CLEANUP("CLEAN")
 }
 
 /**
@@ -298,6 +322,11 @@ data class DawMeterSnapshot(
     val masterPeakR: Float = -60f,
     val masterLufs: Float = -60f,
     val masterGrDb: Float = 0f,
+    val masterPhaseCorr: Float = 1f,
+    val masterMidDb: Float = -60f,
+    val masterSideDb: Float = -60f,
+    val masterSpectrumBins: List<Float> = emptyList(),
+    val masterScopePoints: List<Float> = emptyList(),
     val isClipping: Boolean = false,
-    val latencyMode: DawLatencyMode = DawLatencyMode.ULTRA_LOW
+    val latencyMode: DawLatencyMode = DawLatencyMode.SAFE
 )

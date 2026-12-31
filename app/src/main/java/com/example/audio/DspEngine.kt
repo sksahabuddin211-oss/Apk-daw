@@ -684,6 +684,19 @@ class Biquad(
         return y.toFloat()
     }
 
+    fun setPeaking(freqHz: Float, gainDb: Float, q: Float, sampleRate: Float) {
+        val a = 10.0.pow(gainDb.toDouble() / 40.0)
+        val w0 = 2.0 * PI * freqHz.coerceIn(40f, sampleRate * 0.45f) / sampleRate
+        val alpha = sin(w0) / (2.0 * q.coerceIn(0.3f, 8f))
+        val cosW0 = cos(w0)
+        val a0 = 1.0 + alpha / a
+        b0 = (1.0 + alpha * a) / a0
+        b1 = (-2.0 * cosW0) / a0
+        b2 = (1.0 - alpha * a) / a0
+        a1 = (-2.0 * cosW0) / a0
+        a2 = (1.0 - alpha / a) / a0
+    }
+
     fun magnitudeDb(freqHz: Float, sampleRate: Float): Double {
         val w = 2.0 * PI * freqHz / sampleRate
         val cosW = cos(w)
@@ -716,6 +729,20 @@ class Biquad(
             )
         }
 
+        fun lowPass(freqHz: Float, sampleRate: Float, q: Float): Biquad {
+            val w0 = 2.0 * PI * freqHz.coerceIn(40f, sampleRate * 0.45f) / sampleRate
+            val alpha = sin(w0) / (2.0 * q)
+            val cosW0 = cos(w0)
+            val a0 = 1.0 + alpha
+            return Biquad(
+                b0 = ((1.0 - cosW0) / 2.0) / a0,
+                b1 = (1.0 - cosW0) / a0,
+                b2 = ((1.0 - cosW0) / 2.0) / a0,
+                a1 = (-2.0 * cosW0) / a0,
+                a2 = (1.0 - alpha) / a0
+            )
+        }
+
         fun bandPass(freqHz: Float, q: Float, sampleRate: Float): Biquad {
             val w0 = 2.0 * PI * freqHz.coerceIn(200f, sampleRate * 0.45f) / sampleRate
             val alpha = sin(w0) / (2.0 * q)
@@ -725,6 +752,20 @@ class Biquad(
                 b0 = alpha / a0,
                 b1 = 0.0,
                 b2 = -alpha / a0,
+                a1 = (-2.0 * cosW0) / a0,
+                a2 = (1.0 - alpha) / a0
+            )
+        }
+
+        fun notch(freqHz: Float, sampleRate: Float, q: Float): Biquad {
+            val w0 = 2.0 * PI * freqHz.coerceIn(30f, sampleRate * 0.45f) / sampleRate
+            val alpha = sin(w0) / (2.0 * q.coerceIn(1f, 35f))
+            val cosW0 = cos(w0)
+            val a0 = 1.0 + alpha
+            return Biquad(
+                b0 = 1.0 / a0,
+                b1 = (-2.0 * cosW0) / a0,
+                b2 = 1.0 / a0,
                 a1 = (-2.0 * cosW0) / a0,
                 a2 = (1.0 - alpha) / a0
             )

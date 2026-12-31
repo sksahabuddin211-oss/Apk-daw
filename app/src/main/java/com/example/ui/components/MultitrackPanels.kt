@@ -124,8 +124,8 @@ fun AemTopTransportBar(
             .fillMaxWidth()
             .background(Brush.verticalGradient(listOf(theme.headerTop, theme.headerBottom)))
             .border(0.8.dp, theme.border)
-            .padding(horizontal = 6.dp, vertical = 5.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -156,26 +156,26 @@ fun AemTopTransportBar(
             // Center: Recessed Digital Counter + BPM Dialog trigger
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(5.dp))
                     .background(Color(0xFF0E1218))
-                    .border(1.dp, MetallicBorderSoft, RoundedCornerShape(6.dp))
+                    .border(1.dp, MetallicBorderSoft, RoundedCornerShape(5.dp))
                     .clickable(onClick = onOpenBpmDialog)
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
                     .testTag("aem_bpm_clock"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
                     text = formatAemClock(positionMs),
                     fontFamily = MonoFontFamily,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (isRecording) LedRecordRed else CyanStudioSoft
                 )
                 Text(
                     text = "${bpm.roundToInt()} BPM",
                     fontFamily = MonoFontFamily,
-                    fontSize = 9.5.sp,
+                    fontSize = 8.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = LedAmberWarn
                 )
@@ -193,10 +193,10 @@ fun AemTopTransportBar(
                 )
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(5.dp))
                         .background(if (metronomeEnabled) CyanStudio else StudioRackWell)
-                        .border(0.8.dp, MetallicBorderSoft, RoundedCornerShape(6.dp))
+                        .border(0.8.dp, MetallicBorderSoft, RoundedCornerShape(5.dp))
                         .clickable(onClick = onToggleMetronome)
                         .testTag("aem_click"),
                     contentAlignment = Alignment.Center
@@ -204,7 +204,7 @@ fun AemTopTransportBar(
                     Text(
                         text = "CLK",
                         fontFamily = MonoFontFamily,
-                        fontSize = 8.sp,
+                        fontSize = 7.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (metronomeEnabled) StudioVoid else BrushedSilverDim
                     )
@@ -276,15 +276,15 @@ private fun TransportIconBtn(
 ) {
     Box(
         modifier = Modifier
-            .size(34.dp)
-            .clip(RoundedCornerShape(6.dp))
+            .size(28.dp)
+            .clip(RoundedCornerShape(5.dp))
             .background(bg)
-            .border(0.8.dp, MetallicBorderSoft, RoundedCornerShape(6.dp))
+            .border(0.8.dp, MetallicBorderSoft, RoundedCornerShape(5.dp))
             .clickable(onClick = onClick)
             .testTag(tag),
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, contentDescription = desc, tint = tint, modifier = Modifier.size(18.dp))
+        Icon(icon, contentDescription = desc, tint = tint, modifier = Modifier.size(16.dp))
     }
 }
 
@@ -292,18 +292,20 @@ private fun TransportIconBtn(
 internal fun CompactPill(label: String, enabled: Boolean, color: Color, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(5.dp))
+            .clip(RoundedCornerShape(4.dp))
             .background(if (enabled) color.copy(alpha = 0.14f) else StudioRackWell)
-            .border(0.8.dp, if (enabled) color.copy(alpha = 0.55f) else MetallicBorderSoft, RoundedCornerShape(5.dp))
+            .border(0.8.dp, if (enabled) color.copy(alpha = 0.55f) else MetallicBorderSoft, RoundedCornerShape(4.dp))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
         Text(
             text = label,
             fontFamily = MonoFontFamily,
-            fontSize = 8.5.sp,
+            fontSize = 7.8.sp,
             fontWeight = FontWeight.Bold,
-            color = if (enabled) color else BrushedSilverDim.copy(alpha = 0.45f)
+            color = if (enabled) color else BrushedSilverDim.copy(alpha = 0.45f),
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
@@ -333,8 +335,8 @@ fun AemBottomToolbar(
             .background(theme.navBarBg)
             .border(0.8.dp, theme.border)
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = 6.dp, vertical = 3.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         DockToolChip(Icons.Rounded.OpenWith, "MOVE", toolMode == DawToolMode.MOVE, CyanStudio) { onSelectTool(DawToolMode.MOVE) }
@@ -360,22 +362,22 @@ private fun DockToolChip(
     accent: Color,
     onClick: () -> Unit
 ) {
-    Column(
+    Row(
         modifier = Modifier
-            .width(56.dp)
-            .clip(RoundedCornerShape(7.dp))
+            .height(28.dp)
+            .clip(RoundedCornerShape(5.dp))
             .background(if (active) accent.copy(alpha = 0.24f) else StudioRackWell)
-            .border(1.dp, if (active) accent else MetallicBorderSoft, RoundedCornerShape(7.dp))
+            .border(0.8.dp, if (active) accent else MetallicBorderSoft, RoundedCornerShape(5.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+            .padding(horizontal = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        Icon(icon, contentDescription = label, tint = if (active) accent else BrushedSilverDim, modifier = Modifier.size(16.dp))
+        Icon(icon, contentDescription = label, tint = if (active) accent else BrushedSilverDim, modifier = Modifier.size(13.dp))
         Text(
             text = label,
             fontFamily = MonoFontFamily,
-            fontSize = 8.5.sp,
+            fontSize = 8.sp,
             fontWeight = FontWeight.Bold,
             color = if (active) accent else BrushedSilverDim,
             maxLines = 1,

@@ -64,6 +64,18 @@ internal fun KsBundleFxFace(
     when (plugin.type) {
         DawPluginType.KS_STEREO_WIDE -> KsStereoWideFace(plugin, onUpdate)
         DawPluginType.KS_TAPE_SAT -> KsTapeSatFace(plugin, onUpdate)
+        DawPluginType.KS_MULTIBAND -> KsMultibandWideFace(plugin, grDb, onUpdate)
+        DawPluginType.KS_TRANSIENT -> KsTransientWideFace(plugin, grDb, onUpdate)
+        DawPluginType.KS_SOFT_CLIP -> KsSoftClipWideFace(plugin, grDb, onUpdate)
+        DawPluginType.KS_DOUBLER -> KsDoublerWideFace(plugin, onUpdate)
+        DawPluginType.KS_SHIMMER -> KsShimmerWideFace(plugin, onUpdate)
+        DawPluginType.KS_VOX_STRIP -> KsVoxStripWideFace(plugin, grDb, onUpdate)
+        DawPluginType.KS_DEREVERB -> KsDeReverbWideFace(plugin, grDb, onUpdate)
+        DawPluginType.KS_DEHUM -> KsDeHumWideFace(plugin, grDb, onUpdate)
+        DawPluginType.KS_DECLICK -> KsDeClickWideFace(plugin, grDb, onUpdate)
+        DawPluginType.KS_BREATH -> KsBreathWideFace(plugin, grDb, onUpdate)
+        DawPluginType.KS_VOCAL_RIDER -> KsVocalRiderWideFace(plugin, grDb, onUpdate)
+        DawPluginType.KS_FORMANT -> KsFormantWideFace(plugin, onUpdate)
         else -> Unit
     }
 }

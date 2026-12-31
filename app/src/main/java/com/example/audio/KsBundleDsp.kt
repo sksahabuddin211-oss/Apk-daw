@@ -44,11 +44,35 @@ internal class KsSlotState(val type: DawPluginType, private val sr: Float) {
     private var dcPrevR = 0f
     private var dcOutL = 0f
     private var dcOutR = 0f
+    private var tapePrevL = 0f
+    private var tapePrevR = 0f
 
     // Stereo Haas micro-delay line for Vocal Widener
     private val haasSize = (sr * 0.032f).toInt().coerceAtLeast(128)
     private val haasBuf = FloatArray(if (type == DawPluginType.KS_STEREO_WIDE) haasSize else 0)
     private var haasIdx = 0
+
+    // Extra 6 research-backed studio processors
+    private val extrasState = when (type) {
+        DawPluginType.KS_MULTIBAND,
+        DawPluginType.KS_TRANSIENT,
+        DawPluginType.KS_SOFT_CLIP,
+        DawPluginType.KS_DOUBLER,
+        DawPluginType.KS_SHIMMER,
+        DawPluginType.KS_VOX_STRIP -> KsProExtrasState(type, sr)
+        else -> null
+    }
+
+    // 6 Pro Vocal Cleanup & Shaping processors
+    private val cleanupState = when (type) {
+        DawPluginType.KS_DEREVERB,
+        DawPluginType.KS_DEHUM,
+        DawPluginType.KS_DECLICK,
+        DawPluginType.KS_BREATH,
+        DawPluginType.KS_VOCAL_RIDER,
+        DawPluginType.KS_FORMANT -> KsVocalCleanupState(type, sr)
+        else -> null
+    }
 
     private fun flushDenorm(x: Float): Float = if (abs(x) < 1e-20f) 0f else x
 
@@ -59,6 +83,18 @@ internal class KsSlotState(val type: DawPluginType, private val sr: Float) {
             DawPluginType.KS_DYN_EQ -> processDynEq(l, r, count, p)
             DawPluginType.KS_TAPE_SAT -> processTapeSat(l, r, count, p)
             DawPluginType.KS_STEREO_WIDE -> processStereoWide(l, r, count, p)
+            DawPluginType.KS_MULTIBAND,
+            DawPluginType.KS_TRANSIENT,
+            DawPluginType.KS_SOFT_CLIP,
+            DawPluginType.KS_DOUBLER,
+            DawPluginType.KS_SHIMMER,
+            DawPluginType.KS_VOX_STRIP -> extrasState?.processBlock(l, r, count, p) ?: 0f
+            DawPluginType.KS_DEREVERB,
+            DawPluginType.KS_DEHUM,
+            DawPluginType.KS_DECLICK,
+            DawPluginType.KS_BREATH,
+            DawPluginType.KS_VOCAL_RIDER,
+            DawPluginType.KS_FORMANT -> cleanupState?.processBlock(l, r, count, p) ?: 0f
             else -> 0f
         }
     }
@@ -100,15 +136,15 @@ internal class KsSlotState(val type: DawPluginType, private val sr: Float) {
             var ol = xl * smoothGain
             var or = xr * smoothGain
             if (allMode) {
-                ol = tanh(ol * 1.28f) * 0.84f
-                or = tanh(or * 1.28f) * 0.84f
+                ol = tanh(ol * 1.25f) * 0.85f
+                or = tanh(or * 1.25f) * 0.85f
             } else {
-                // Subtle FET input transformer sheen
-                ol -= 0.025f * ol * ol * ol
-                or -= 0.025f * or * or * or
+                // Smooth FET transformer sheen — never flips sign on hot peaks
+                ol = tanh(ol * 1.06f) * 0.96f
+                or = tanh(or * 1.06f) * 0.96f
             }
-            l[i] = ol.coerceIn(-1.15f, 1.15f)
-            r[i] = or.coerceIn(-1.15f, 1.15f)
+            l[i] = if (ol.isFinite()) ol.coerceIn(-1.15f, 1.15f) else 0f
+            r[i] = if (or.isFinite()) or.coerceIn(-1.15f, 1.15f) else 0f
         }
         return worstGr
     }
@@ -130,11 +166,10 @@ internal class KsSlotState(val type: DawPluginType, private val sr: Float) {
                 val lvlDb = 20f * log10(max(sootheEnv[b], 1e-5f))
                 val over = (lvlDb - sensDb).coerceAtLeast(0f)
                 val targetCut = -(over * (if (isHard) 0.88f else 0.56f)).coerceIn(0f, depthDb)
-                sootheCutSmooth[b] += (targetCut - sootheCutSmooth[b]) * 0.35f
+                sootheCutSmooth[b] += (targetCut - sootheCutSmooth[b]) * 0.28f
                 if (sootheCutSmooth[b] < worstGr) worstGr = sootheCutSmooth[b]
-                val coeff = Biquad.peaking(sootheFreqs[b], sootheCutSmooth[b], qVal, sr)
-                sootheL[b].copyCoefficientsFrom(coeff)
-                sootheR[b].copyCoefficientsFrom(coeff)
+                sootheL[b].setPeaking(sootheFreqs[b], sootheCutSmooth[b], qVal, sr)
+                sootheR[b].setPeaking(sootheFreqs[b], sootheCutSmooth[b], qVal, sr)
             }
         }
         for (i in 0 until n) {
@@ -180,9 +215,8 @@ internal class KsSlotState(val type: DawPluginType, private val sr: Float) {
         val targetDb = (if (boostMode) 1f else -1f) * (over * 0.8f).coerceIn(0f, maxCut)
         dynCutSmooth += (targetDb - dynCutSmooth) * 0.25f
 
-        val c = Biquad.peaking(centerHz, dynCutSmooth, qVal, sr)
-        f2L.copyCoefficientsFrom(c)
-        f2R.copyCoefficientsFrom(c)
+        f2L.setPeaking(centerHz, dynCutSmooth, qVal, sr)
+        f2R.setPeaking(centerHz, dynCutSmooth, qVal, sr)
         for (i in 0 until n) {
             l[i] = flushDenorm(f2L.process(l[i]))
             r[i] = flushDenorm(f2R.process(r[i]))
@@ -198,13 +232,13 @@ internal class KsSlotState(val type: DawPluginType, private val sr: Float) {
         val norm = tanh(drive).coerceAtLeast(0.1f)
         val biasOffset = tanh(bias)
         val lpAlpha = (1f - exp((-2.0 * PI * (if (p.ksMode == 0) 11500.0 else 16500.0) / sr).toFloat())).coerceIn(0.2f, 0.94f)
-        var prevL = 0f
-        var prevR = 0f
+        var prevL = tapePrevL
+        var prevR = tapePrevR
 
         for (i in 0 until n) {
             val inL = l[i]
             val inR = r[i]
-            // 2-stage interpolated soft-saturation suppresses aliasing harmonics for cleaner PC-level warmth
+            // Continuous 2-stage interpolated soft-saturation across blocks (zero boundary step glitches)
             val midL = (prevL + inL) * 0.5f
             val midR = (prevR + inR) * 0.5f
             prevL = inL
@@ -220,9 +254,13 @@ internal class KsSlotState(val type: DawPluginType, private val sr: Float) {
 
             lp1L = flushDenorm(lp1L + lpAlpha * (dcl - lp1L))
             lp1R = flushDenorm(lp1R + lpAlpha * (dcr - lp1R))
-            l[i] = (lp1L * outG).coerceIn(-1.15f, 1.15f)
-            r[i] = (lp1R * outG).coerceIn(-1.15f, 1.15f)
+            val outL = lp1L * outG
+            val outR = lp1R * outG
+            l[i] = if (outL.isFinite()) outL.coerceIn(-1.15f, 1.15f) else 0f
+            r[i] = if (outR.isFinite()) outR.coerceIn(-1.15f, 1.15f) else 0f
         }
+        tapePrevL = prevL
+        tapePrevR = prevR
         return 0f
     }
 

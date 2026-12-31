@@ -59,6 +59,7 @@ import com.example.audio.DawMasterFx
 import com.example.audio.DawPluginType
 import com.example.audio.KobirReverbMode
 import com.example.audio.PluginBundle
+import com.example.audio.VocalChainPreset
 import com.example.ui.MultitrackDawController
 import com.example.ui.components.AePluginPickerDialog
 import com.example.ui.components.CompactPill
@@ -86,6 +87,9 @@ private fun vocalPluginAccent(type: DawPluginType): Color = when (type) {
     DawPluginType.GATE -> LedAmberWarn
     DawPluginType.COMPRESSOR -> Color(0xFFFFD67A)
     DawPluginType.KS_FET76 -> Color(0xFFFFCC66)
+    DawPluginType.KS_MULTIBAND -> Color(0xFF00E5FF)
+    DawPluginType.KS_TRANSIENT -> Color(0xFF10B981)
+    DawPluginType.KS_VOCAL_RIDER -> Color(0xFF4ADE80)
     DawPluginType.LIMITER -> LedRecordRed
     DawPluginType.EQ_4 -> Color(0xFF0A84FF)
     DawPluginType.KS_DYN_EQ -> Color(0xFF4BE3C1)
@@ -93,8 +97,17 @@ private fun vocalPluginAccent(type: DawPluginType): Color = when (type) {
     DawPluginType.AUTOTUNE -> Color(0xFF30D158)
     DawPluginType.DE_ESSER -> Color(0xFFFF9F0A)
     DawPluginType.EXCITER -> Color(0xFF70D7FF)
+    DawPluginType.KS_DOUBLER -> Color(0xFFFF6BA8)
+    DawPluginType.KS_VOX_STRIP -> Color(0xFF63E6BE)
+    DawPluginType.KS_DEREVERB -> Color(0xFF38BDF8)
+    DawPluginType.KS_DEHUM -> Color(0xFFF59E0B)
+    DawPluginType.KS_DECLICK -> Color(0xFFFB7185)
+    DawPluginType.KS_BREATH -> Color(0xFF2DD4BF)
+    DawPluginType.KS_FORMANT -> Color(0xFFC084FC)
     DawPluginType.KS_TAPE_SAT -> Color(0xFFFFB057)
+    DawPluginType.KS_SOFT_CLIP -> Color(0xFFFF7A2E)
     DawPluginType.REVERB -> Color(0xFF64D2FF)
+    DawPluginType.KS_SHIMMER -> Color(0xFFA855F7)
     DawPluginType.DELAY -> Color(0xFF8E9AFF)
     DawPluginType.KS_STEREO_WIDE -> Color(0xFF6CE5FF)
 }
@@ -520,26 +533,40 @@ fun DawPluginsScreen(daw: MultitrackDawController) {
                             modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.SpaceEvenly
                         ) {
-                            // Subtle header hint
+                            // Header + 1-Tap Pro Vocal Chain Presets
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "${selectedTrack.name.uppercase()} • ${filledSlotIndices.size}/10 INSERT SLOTS",
+                                    text = "${selectedTrack.name.uppercase()} • ${filledSlotIndices.size}/10",
                                     fontFamily = MonoFontFamily,
-                                    fontSize = 9.5.sp,
+                                    fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = theme.textMid,
-                                    letterSpacing = 1.sp
+                                    letterSpacing = 0.8.sp,
+                                    modifier = Modifier.padding(end = 6.dp)
                                 )
                                 Text(
-                                    text = "Tap empty slot to add • Tap plugin for Full-Screen",
+                                    text = "CHAIN:",
                                     fontFamily = MonoFontFamily,
-                                    fontSize = 8.5.sp,
-                                    color = AeGoldLine.copy(alpha = 0.85f)
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = AeGoldLine
                                 )
+                                VocalChainPreset.entries.forEach { preset ->
+                                    CompactPill(preset.label, true, theme.accentSoft) {
+                                        daw.applyVocalChainPreset(selectedTrack.id, preset)
+                                    }
+                                }
+                                if (filledSlotIndices.isNotEmpty()) {
+                                    CompactPill("CLEAR", true, LedRecordRed) {
+                                        daw.clearTrackPlugins(selectedTrack.id)
+                                    }
+                                }
                             }
 
                             // Row 1: IN -> Slot 1 -> Slot 2 -> Slot 3 -> Slot 4 -> Slot 5

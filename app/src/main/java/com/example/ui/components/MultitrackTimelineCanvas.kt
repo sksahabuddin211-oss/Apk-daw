@@ -81,9 +81,9 @@ import com.example.ui.theme.StudioVoid
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-private val TrackHeaderWidth = 114.dp
-private val TrackLaneHeight = 94.dp
-private val RulerHeight = 32.dp
+private val TrackHeaderWidth = 112.dp
+private val TrackLaneHeight = 80.dp
+private val RulerHeight = 22.dp
 
 /**
  * Authentic Audio Evolution Mobile Studio Multitrack Arranger:
@@ -248,7 +248,7 @@ fun MultitrackTimelineCanvas(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(46.dp)
+                        .height(34.dp)
                         .background(StudioPanelDark)
                         .border(0.8.dp, MetallicBorderSoft)
                         .clickable(onClick = onAddTrack)
@@ -323,12 +323,12 @@ fun MultitrackTimelineCanvas(
                     drawRect(
                         color = if (loopEnabled) LedAmberWarn.copy(alpha = 0.85f) else LedAmberWarn.copy(alpha = 0.2f),
                         topLeft = Offset(lsX, 0f),
-                        size = Size(max(6f, leX - lsX), 10.dp.toPx())
+                        size = Size(max(6f, leX - lsX), 6.dp.toPx())
                     )
 
                     val paint = android.graphics.Paint().apply {
                         color = android.graphics.Color.rgb(205, 212, 222)
-                        textSize = 9.sp.toPx()
+                        textSize = 8.sp.toPx()
                         isAntiAlias = true
                         typeface = android.graphics.Typeface.MONOSPACE
                     }
@@ -338,14 +338,14 @@ fun MultitrackTimelineCanvas(
                     var barNum = 1
                     while (tMs <= totalDurationMs) {
                         val x = tMs * pxPerMs
-                        drawLine(Color(0xFF6B707C), Offset(x, 12.dp.toPx()), Offset(x, h), strokeWidth = 1.2f)
-                        drawContext.canvas.nativeCanvas.drawText("$barNum", x + 4f, h - 5.dp.toPx(), paint)
+                        drawLine(Color(0xFF6B707C), Offset(x, 7.dp.toPx()), Offset(x, h), strokeWidth = 1.2f)
+                        drawContext.canvas.nativeCanvas.drawText("$barNum", x + 3f, h - 3.dp.toPx(), paint)
                         // Sub-beat lines
                         if (pxPerSec >= 40f) {
                             for (b in 1..3) {
                                 val bx = (tMs + b * beatMs) * pxPerMs
                                 if (bx < w) {
-                                    drawLine(Color(0xFF434852), Offset(bx, 21.dp.toPx()), Offset(bx, h), strokeWidth = 0.8f)
+                                    drawLine(Color(0xFF434852), Offset(bx, 14.dp.toPx()), Offset(bx, h), strokeWidth = 0.8f)
                                 }
                             }
                         }
@@ -388,7 +388,7 @@ fun MultitrackTimelineCanvas(
                                 onAddAuto = { ms, db -> onAddAutomationPoint(t.id, ms, db) }
                             )
                         }
-                        Spacer(Modifier.height(46.dp))
+                        Spacer(Modifier.height(34.dp))
                     }
                 }
             }
@@ -405,9 +405,9 @@ fun MultitrackTimelineCanvas(
             // Triangle scrub cap
             Box(
                 modifier = Modifier
-                    .offset { IntOffset((playheadX - with(density) { 5.dp.toPx() }).roundToInt(), with(density) { 10.dp.toPx() }.roundToInt()) }
-                    .size(12.dp)
-                    .clip(RoundedCornerShape(bottomStart = 6.dp, bottomEnd = 6.dp))
+                    .offset { IntOffset((playheadX - with(density) { 4.dp.toPx() }).roundToInt(), with(density) { 6.dp.toPx() }.roundToInt()) }
+                    .size(9.dp)
+                    .clip(RoundedCornerShape(bottomStart = 5.dp, bottomEnd = 5.dp))
                     .background(Color.White)
             )
         }
@@ -478,7 +478,7 @@ private fun TrackHeaderStrip(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .padding(horizontal = 5.dp, vertical = 4.dp),
+                .padding(horizontal = 5.dp, vertical = 3.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
@@ -489,7 +489,7 @@ private fun TrackHeaderStrip(
                 Text(
                     text = track.name,
                     fontFamily = MonoFontFamily,
-                    fontSize = 10.sp,
+                    fontSize = 9.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = BrushedSilverBright,
                     maxLines = 1,
@@ -501,10 +501,10 @@ private fun TrackHeaderStrip(
                     contentDescription = "Track Options",
                     tint = BrushedSilverDim,
                     modifier = Modifier
-                        .size(22.dp)
+                        .size(20.dp)
                         .clip(RoundedCornerShape(4.dp))
                         .clickable(onClick = onMenu)
-                        .padding(2.dp)
+                        .padding(1.dp)
                         .testTag("track_menu_${track.id}")
                 )
             }
@@ -535,13 +535,13 @@ private fun TrackHeaderStrip(
                 Text(
                     text = "${if (track.gainDb > 0) "+" else ""}${track.gainDb.roundToInt()}dB",
                     fontFamily = MonoFontFamily,
-                    fontSize = 8.sp,
+                    fontSize = 7.5.sp,
                     color = BrushedSilverDim
                 )
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(5.dp)
+                        .height(4.dp)
                         .clip(RoundedCornerShape(2.dp))
                         .background(StudioRackWell)
                 ) {
@@ -567,10 +567,10 @@ private fun MiniLedBtn(
 ) {
     Box(
         modifier = modifier
-            .height(22.dp)
-            .clip(RoundedCornerShape(4.dp))
+            .height(19.dp)
+            .clip(RoundedCornerShape(3.dp))
             .background(if (active) color else StudioRackWell)
-            .border(0.8.dp, if (active) Color.White.copy(alpha = 0.6f) else MetallicBorderSoft, RoundedCornerShape(4.dp))
+            .border(0.8.dp, if (active) Color.White.copy(alpha = 0.6f) else MetallicBorderSoft, RoundedCornerShape(3.dp))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -723,18 +723,18 @@ private fun DraggableDawClipView(
 
     Box(
         modifier = Modifier
-            .offset { IntOffset(startXPx, with(density) { 4.dp.toPx() }.roundToInt()) }
+            .offset { IntOffset(startXPx, with(density) { 3.dp.toPx() }.roundToInt()) }
             .width(widthDp)
-            .height(TrackLaneHeight - 8.dp)
-            .clip(RoundedCornerShape(6.dp))
+            .height(TrackLaneHeight - 6.dp)
+            .clip(RoundedCornerShape(5.dp))
             .background(
                 if (clip.muted) Color(0xFF2F3238).copy(alpha = 0.72f)
                 else baseColor.copy(alpha = if (selected) 0.32f else 0.22f)
             )
             .border(
-                width = if (selected) 1.8.dp else 1.dp,
+                width = if (selected) 1.6.dp else 1.dp,
                 color = if (selected) Color.White else baseColor.copy(alpha = 0.85f),
-                shape = RoundedCornerShape(6.dp)
+                shape = RoundedCornerShape(5.dp)
             )
             .pointerInput(clip.id, toolMode) {
                 detectTapGestures(
@@ -776,15 +776,15 @@ private fun DraggableDawClipView(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(18.dp)
+                    .height(15.dp)
                     .background(if (clip.muted) Color(0xFF4A4E58) else baseColor.copy(alpha = 0.92f))
-                    .padding(horizontal = 5.dp),
+                    .padding(horizontal = 4.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
                 Text(
                     text = if (clip.muted) "${clip.name} [M]" else clip.name,
                     fontFamily = MonoFontFamily,
-                    fontSize = 8.5.sp,
+                    fontSize = 8.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
                     maxLines = 1,

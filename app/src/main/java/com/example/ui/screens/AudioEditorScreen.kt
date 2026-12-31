@@ -317,9 +317,9 @@ fun AudioEditorScreen(
                         .background(dawTheme.panelDark)
                         .border(0.8.dp, dawTheme.border)
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = selectedClip.name.take(14).uppercase(),
@@ -334,6 +334,7 @@ fun AudioEditorScreen(
                     CompactPill("SPLIT", true, CyanStudio) { daw.splitSelectedOrAtTime(positionMs) }
                     CompactPill("CUT", true, LedAmberWarn) { daw.cutSelectedClip() }
                     CompactPill("DUP", true, BrushedSilverBright) { daw.duplicateSelectedClip() }
+                    CompactPill("A-TRIM", true, Color(0xFF38BDF8)) { daw.trimSilenceSelectedClip() }
                     CompactPill(if (selectedClip.muted) "UNMUTE" else "MUTE", true, LedAmberWarn) { daw.toggleSelectedClipMute() }
                     CompactPill("DEL", true, LedRecordRed) { daw.deleteSelectedClip() }
                     CompactPill(if (snapEnabled) "SNAP ON" else "SNAP OFF", true, if (snapEnabled) LedGreenSafe else BrushedSilverBright) { daw.toggleSnap() }

@@ -44,6 +44,7 @@ import com.example.ui.MultitrackDawController
 import com.example.ui.components.CompactPill
 import com.example.ui.components.DualLedLadderMeter
 import com.example.ui.components.La2aAnalogVuMeter
+import com.example.ui.components.MasteringAnalyzerCard
 import com.example.ui.components.RotaryKnob
 import com.example.ui.components.WavesAmberLcdDigits
 import com.example.ui.components.WavesLcdBezel
@@ -261,6 +262,9 @@ fun DawMasteringScreen(daw: MultitrackDawController) {
                 }
             }
 
+            // === 1B. Real-Time 32-Band FFT, Lissajous Goniometer & Phase Correlation ===
+            MasteringAnalyzerCard(meters = meters)
+
             // === 2. Master EQ & Air Shelf ===
             WavesRackUnitChassis(
                 title = "MASTER EQ & AIR",
@@ -363,7 +367,19 @@ fun DawMasteringScreen(daw: MultitrackDawController) {
                     .padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(if (isExporting) "RENDERING..." else "EXPORT MASTER WAV", fontFamily = MonoFontFamily, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = theme.bgVoid)
+                Text(if (isExporting) "RENDERING..." else "MASTER WAV", fontFamily = MonoFontFamily, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = theme.bgVoid)
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(Color(0xFF334155))
+                    .border(0.8.dp, CyanStudio.copy(alpha = 0.7f), RoundedCornerShape(7.dp))
+                    .clickable(enabled = !isExporting) { daw.exportStems() }
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("STEMS WAV", fontFamily = MonoFontFamily, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = CyanStudio)
             }
             Box(
                 modifier = Modifier
@@ -374,7 +390,7 @@ fun DawMasteringScreen(daw: MultitrackDawController) {
                     .padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text("SHARE MASTER MP3", fontFamily = MonoFontFamily, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0A140C))
+                Text("SHARE MP3", fontFamily = MonoFontFamily, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0A140C))
             }
         }
     }

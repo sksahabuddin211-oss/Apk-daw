@@ -67,13 +67,14 @@ class LiveAutoTune(private var sampleRate: Float) {
         retuneSpeedMs: Float,
         mix: Float
     ): Float {
-        ringBuf[writePos] = input
-        analyzeBuf[analyzeIdx] = input
+        val safeIn = if (input.isFinite()) input else 0f
+        ringBuf[writePos] = safeIn
+        analyzeBuf[analyzeIdx] = safeIn
         analyzeIdx = (analyzeIdx + 1) and 1023
         samplesSinceDetect++
 
-        // Detect vocal pitch every ~256 samples (~5.3 ms at 48 kHz)
-        if (samplesSinceDetect >= 256) {
+        // Detect vocal pitch every ~512 samples (~10.7 ms at 48 kHz) to keep real-time CPU feather-light
+        if (samplesSinceDetect >= 512) {
             samplesSinceDetect = 0
             val pitch = estimatePitchHz()
             if (pitch > 0f) {
@@ -144,21 +145,22 @@ class LiveAutoTune(private var sampleRate: Float) {
 
         var bestLag = 0
         var bestCorr = 0f
-        val step = 2 // 2x lag stride keeps CPU ultra-light on phones
+        val innerLimit = n - maxLag
 
+        // Stage 1: Coarse lag search (stride 4) — ~4x faster on mobile CPUs
         var lag = minLag
         while (lag <= maxLag) {
             var corr = 0f
             var normA = 0f
             var normB = 0f
             var i = 0
-            while (i < n - maxLag) {
+            while (i < innerLimit) {
                 val a = analyzeBuf[(analyzeIdx - n + i + 1024) and 1023]
                 val b = analyzeBuf[(analyzeIdx - n + i + lag + 1024) and 1023]
                 corr += a * b
                 normA += a * a
                 normB += b * b
-                i += 2
+                i += 4
             }
             val denom = kotlin.math.sqrt(normA * normB)
             val normCorr = if (denom > 1e-6f) corr / denom else 0f
@@ -166,11 +168,37 @@ class LiveAutoTune(private var sampleRate: Float) {
                 bestCorr = normCorr
                 bestLag = lag
             }
-            lag += step
+            lag += 4
+        }
+
+        // Stage 2: Fine 1-sample refinement around coarse winner
+        if (bestLag > 0) {
+            val fStart = (bestLag - 4).coerceAtLeast(minLag)
+            val fEnd = (bestLag + 4).coerceAtMost(maxLag)
+            for (fLag in fStart..fEnd) {
+                var corr = 0f
+                var normA = 0f
+                var normB = 0f
+                var i = 0
+                while (i < innerLimit) {
+                    val a = analyzeBuf[(analyzeIdx - n + i + 1024) and 1023]
+                    val b = analyzeBuf[(analyzeIdx - n + i + fLag + 1024) and 1023]
+                    corr += a * b
+                    normA += a * a
+                    normB += b * b
+                    i += 2
+                }
+                val denom = kotlin.math.sqrt(normA * normB)
+                val normCorr = if (denom > 1e-6f) corr / denom else 0f
+                if (normCorr > bestCorr) {
+                    bestCorr = normCorr
+                    bestLag = fLag
+                }
+            }
         }
 
         // Only lock on strongly pitched voiced vowels (prevents glitching on 's'/'t'/noise)
-        return if (bestCorr > 0.62f && bestLag > 0) sampleRate / bestLag else 0f
+        return if (bestCorr > 0.64f && bestLag > 0) sampleRate / bestLag else 0f
     }
 
     private fun snapMidiToScale(midi: Double, key: Int, scale: AutoTuneScale): Int {

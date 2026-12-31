@@ -274,8 +274,11 @@ private class PluginSlotState(val type: DawPluginType, sr: Float) {
             optoSmoothG += (gTarget - optoSmoothG) * 0.12f
             val wl = l[i] * optoSmoothG
             val wr = r[i] * optoSmoothG
-            l[i] = (wl - 0.032f * wl * wl * wl).coerceIn(-1.15f, 1.15f)
-            r[i] = (wr - 0.032f * wr * wr * wr).coerceIn(-1.15f, 1.15f)
+            // Smooth tube saturation (never flips sign on loud peaks)
+            val sl = tanh(wl * 1.04f) * 0.98f
+            val srOut = tanh(wr * 1.04f) * 0.98f
+            l[i] = if (sl.isFinite()) sl.coerceIn(-1.15f, 1.15f) else 0f
+            r[i] = if (srOut.isFinite()) srOut.coerceIn(-1.15f, 1.15f) else 0f
         }
         return worstGr
     }
@@ -403,8 +406,10 @@ private class PluginSlotState(val type: DawPluginType, sr: Float) {
             delayBufL[delayWrite] = (l[i] + delayLpR * fb).coerceIn(-3f, 3f)
             delayBufR[delayWrite] = (r[i] + delayLpL * fb).coerceIn(-3f, 3f)
 
-            l[i] = l[i] + delayLpL * mix
-            r[i] = r[i] + delayLpR * mix
+            val ol = l[i] + delayLpL * mix
+            val or = r[i] + delayLpR * mix
+            l[i] = if (ol.isFinite()) ol.coerceIn(-1.5f, 1.5f) else 0f
+            r[i] = if (or.isFinite()) or.coerceIn(-1.5f, 1.5f) else 0f
             delayWrite = (delayWrite + 1) % delayBufL.size
         }
     }
@@ -498,29 +503,42 @@ private class PluginSlotState(val type: DawPluginType, sr: Float) {
                 wL += tanh((wL - dL) * 2.8f) * shimmer
                 wR += tanh((wR - dR) * 2.8f) * shimmer
             }
-            l[i] = (dL * (1f - mix * 0.35f) + wL * mix).coerceIn(-1.15f, 1.15f)
-            r[i] = (dR * (1f - mix * 0.35f) + wR * mix).coerceIn(-1.15f, 1.15f)
+            val outL = dL * (1f - mix * 0.35f) + wL * mix
+            val outR = dR * (1f - mix * 0.35f) + wR * mix
+            l[i] = if (outL.isFinite()) outL.coerceIn(-1.15f, 1.15f) else 0f
+            r[i] = if (outR.isFinite()) outR.coerceIn(-1.15f, 1.15f) else 0f
         }
     }
 
     /**
      * Kobir Auto-Pitch — Real-time zero-latency mono-optimized vocal pitch correction.
+     * Checks mono across the full block to avoid per-sample ring-buffer history switching clicks.
      */
     fun processAutoPitch(l: FloatArray, r: FloatArray, count: Int, p: DawFxPlugin) {
         val tL = autoTunerL ?: return
         val tR = autoTunerR ?: return
-        val retune = (p.pitchRetuneMs + p.pitchHumanize * 45f).coerceIn(2f, 180f)
+        val retune = (p.pitchRetuneMs + p.pitchHumanize * 45f).coerceIn(4f, 180f)
         val mix = p.mix.coerceIn(0f, 1f)
+        var isMono = true
         for (i in 0 until count) {
-            val xL = l[i]
-            val xR = r[i]
-            if (abs(xL - xR) < 0.0005f) {
-                val y = tL.processSample(xL, p.pitchKey, p.pitchScale, retune, mix).coerceIn(-1.15f, 1.15f)
-                l[i] = y
-                r[i] = y
-            } else {
-                l[i] = tL.processSample(xL, p.pitchKey, p.pitchScale, retune, mix).coerceIn(-1.15f, 1.15f)
-                r[i] = tR.processSample(xR, p.pitchKey, p.pitchScale, retune, mix).coerceIn(-1.15f, 1.15f)
+            if (abs(l[i] - r[i]) >= 0.001f) {
+                isMono = false
+                break
+            }
+        }
+        if (isMono) {
+            for (i in 0 until count) {
+                val y = tL.processSample(l[i], p.pitchKey, p.pitchScale, retune, mix)
+                val safe = if (y.isFinite()) y.coerceIn(-1.15f, 1.15f) else 0f
+                l[i] = safe
+                r[i] = safe
+            }
+        } else {
+            for (i in 0 until count) {
+                val yl = tL.processSample(l[i], p.pitchKey, p.pitchScale, retune, mix)
+                val yr = tR.processSample(r[i], p.pitchKey, p.pitchScale, retune, mix)
+                l[i] = if (yl.isFinite()) yl.coerceIn(-1.15f, 1.15f) else 0f
+                r[i] = if (yr.isFinite()) yr.coerceIn(-1.15f, 1.15f) else 0f
             }
         }
     }
