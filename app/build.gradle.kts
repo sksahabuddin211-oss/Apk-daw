@@ -11,6 +11,7 @@ plugins {
 android {
   namespace = "com.example"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
+  ndkVersion = "27.2.12479018"
 
   defaultConfig {
     applicationId = "com.aistudio.kobirstudio.vkqzmr"
@@ -20,6 +21,21 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    ndk {
+      abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+    }
+    externalNativeBuild {
+      cmake {
+        cppFlags += listOf("-std=c++17", "-O3", "-ffast-math")
+      }
+    }
+  }
+
+  externalNativeBuild {
+    cmake {
+      path = file("src/main/cpp/CMakeLists.txt")
+      version = "3.22.1"
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

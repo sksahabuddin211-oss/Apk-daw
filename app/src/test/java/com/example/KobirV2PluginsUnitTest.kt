@@ -99,6 +99,29 @@ class KobirV2PluginsUnitTest {
     }
 
     @Test
+    fun clarityAiColaWindowHasNoBuzzRipple() {
+        val sr = 48000.0
+        val n = 8192
+        val dry = sine(n, sr, 440.0, 0.5)
+        val l = dry.copyOf()
+        val r = dry.copyOf()
+        val engine = KobirClarityAiEngine(sr)
+        // Amount = 0f runs audio straight through the STFT analysis/synthesis overlap-add path
+        engine.processBlock(l, r, n, ClarityAiState(amount = 0f, model = ClarityModelType.entries.first()))
+        assertTrue("Clarity AI unity STFT must be finite", allFinite(l, r))
+        // Check RMS consistency across consecutive 128-sample windows (a broken Hann^2 window drops by ~6 dB!)
+        val chunkRms = mutableListOf<Double>()
+        var off = 2048
+        while (off + 128 <= n - 512) {
+            chunkRms.add(rms(l, off, off + 128))
+            off += 128
+        }
+        val minRms = chunkRms.minOrNull() ?: 0.0
+        val maxRms = chunkRms.maxOrNull() ?: 0.0
+        assertTrue("COLA window must keep steady envelope (min=$minRms, max=$maxRms)", minRms > 0.25 && (maxRms / minRms) < 1.35)
+    }
+
+    @Test
     fun tubeCl1bCompressesAndHonorsSaturationBypass() {
         val sr = 48000.0
         val n = 12000

@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,11 +27,10 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Low-Latency Real-time Multitrack DAW Streaming Audio Engine (Audio Evolution Mobile style).
- * Mixes arbitrary parallel tracks with selectable 128/256/512-sample low-latency blocks,
- * 13 serial insert plugins, customizable stereo AUX Reverb Send Return (Mode/Pre-Delay/LowCut/Room/Damp/Width),
- * customizable stereo Ping-Pong AUX Delay Send Return (Sync/Time/Feedback/LowCut/HighCut),
- * automation curves, cycle loop range, synthesized metronome click, and master brickwall limiting.
+ * Low-Latency Real-time 32-bit Float Multitrack DAW Streaming Audio Engine.
+ * Features zero-allocation audio-thread mixing, ENCODING_PCM_FLOAT AudioTrack output (with 16-bit fallback),
+ * lock-free background FFT/telemetry offloading, customizable AUX Reverb (KOBIR VINTAGE VERB) and
+ * AUX Delay (KOBIR H-DELAY) send buses, automation curves, cycle loop, metronome, and smooth master limiting.
  */
 class MultitrackDawEngine(val sampleRate: Int = 48000) {
 
@@ -38,6 +38,7 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
     private val trackLock = Any()
     private val sessionSeq = AtomicLong(0L)
     private var playJob: Job? = null
+    private var meterJob: Job? = null
     private var track: AudioTrack? = null
 
     private val tracksRef = AtomicReference<List<DawTrack>>(emptyList())
@@ -69,6 +70,9 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
 
     private val _meters = MutableStateFlow(DawMeterSnapshot())
     val meters: StateFlow<DawMeterSnapshot> = _meters.asStateFlow()
+
+    private val _nativeStatus = MutableStateFlow(NativeAudioStatus(nativeLoaded = NativeAudioBridge.isLoaded))
+    val nativeStatus: StateFlow<NativeAudioStatus> = _nativeStatus.asStateFlow()
 
     fun updateTracks(tracks: List<DawTrack>) {
         tracksRef.set(tracks)
@@ -120,6 +124,9 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
         val safeMs = ms.coerceIn(0L, _totalDurationMs.value)
         playFrameRef.set((safeMs * sampleRate) / 1000L)
         declickPending.set(true)
+        if (NativeAudioBridge.isRunning()) {
+            NativeAudioBridge.clearBuffer()
+        }
         _positionMs.value = safeMs
     }
 
@@ -131,6 +138,95 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
         if (isPlayingFlag.get()) pause() else play()
     }
 
+    private class MeterStaging(maxChunk: Int) {
+        val ready = AtomicBoolean(false)
+        val audioCopy = FloatArray(maxChunk * 2)
+        var sampleCount = 0
+        var chunk = 0
+        var posMs = 0L
+        var mLufs = -60f
+        var masterPeakL = 0f
+        var masterPeakR = 0f
+        var masterGrDb = 0f
+        var latencyMode: DawLatencyMode = DawLatencyMode.SAFE
+        val trackPeaks = HashMap<Int, Float>(16)
+        val trackPeakL = HashMap<Int, Float>(16)
+        val trackPeakR = HashMap<Int, Float>(16)
+        val trackGrDb = HashMap<Int, Float>(16)
+        val busPeakL = HashMap<Int, Float>(MAX_CUSTOM_BUSES)
+        val busPeakR = HashMap<Int, Float>(MAX_CUSTOM_BUSES)
+        val busGrDb = HashMap<Int, Float>(MAX_CUSTOM_BUSES)
+        val pluginGrDb = HashMap<Int, Float>(32)
+        val pluginOutDb = HashMap<Int, Float>(32)
+
+        fun capture(
+            outFloat: FloatArray,
+            countSamples: Int,
+            frames: Int,
+            positionMs: Long,
+            lufsDb: Float,
+            mode: DawLatencyMode,
+            meters: MixBlockMeters
+        ) {
+            System.arraycopy(outFloat, 0, audioCopy, 0, countSamples)
+            sampleCount = countSamples
+            chunk = frames
+            posMs = positionMs
+            mLufs = lufsDb
+            masterPeakL = meters.masterPeakL
+            masterPeakR = meters.masterPeakR
+            masterGrDb = meters.masterGrDb
+            latencyMode = mode
+            trackPeaks.clear(); trackPeaks.putAll(meters.trackPeaks)
+            trackPeakL.clear(); trackPeakL.putAll(meters.trackPeakL)
+            trackPeakR.clear(); trackPeakR.putAll(meters.trackPeakR)
+            trackGrDb.clear(); trackGrDb.putAll(meters.trackGrDb)
+            busPeakL.clear(); busPeakL.putAll(meters.busPeakL)
+            busPeakR.clear(); busPeakR.putAll(meters.busPeakR)
+            busGrDb.clear(); busGrDb.putAll(meters.busGrDb)
+            pluginGrDb.clear(); pluginGrDb.putAll(meters.pluginGrDb)
+            pluginOutDb.clear(); pluginOutDb.putAll(meters.pluginOutDb)
+        }
+    }
+
+    private fun buildStreamAudioTrack(sr: Int, mode: DawLatencyMode, useFloat: Boolean): AudioTrack {
+        val encoding = if (useFloat) AudioFormat.ENCODING_PCM_FLOAT else AudioFormat.ENCODING_PCM_16BIT
+        val bytesPerFrame = if (useFloat) 8 else 4
+        val minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_STEREO, encoding)
+            .coerceAtLeast(if (useFloat) 8192 else 4096)
+        // Generous ring buffers prevent underruns even during Android GC or heavy multi-plugin chains
+        val targetBytes = when (mode) {
+            DawLatencyMode.ZERO_LIVE -> max(minBuf * 2, 2048 * bytesPerFrame)
+            DawLatencyMode.ULTRA_LOW -> max(minBuf * 3, 3072 * bytesPerFrame)
+            DawLatencyMode.BALANCED -> max(minBuf * 4, 6144 * bytesPerFrame)
+            DawLatencyMode.SAFE -> max(minBuf * 5, 8192 * bytesPerFrame)
+        }
+        val builder = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setSampleRate(sr)
+                    .setEncoding(encoding)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                    .build()
+            )
+            .setBufferSizeInBytes(targetBytes)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val perfMode = when (mode) {
+                DawLatencyMode.ZERO_LIVE, DawLatencyMode.ULTRA_LOW -> AudioTrack.PERFORMANCE_MODE_LOW_LATENCY
+                DawLatencyMode.BALANCED, DawLatencyMode.SAFE -> AudioTrack.PERFORMANCE_MODE_NONE
+            }
+            builder.setPerformanceMode(perfMode)
+        }
+        return builder.build()
+    }
+
     fun play(mutedTrackIds: Set<Int> = emptySet()) {
         stopInternal(resetPos = false)
         val mySession = sessionSeq.incrementAndGet()
@@ -138,68 +234,162 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
         declickPending.set(true)
         _isPlaying.value = true
 
+        val sr = sampleRate
+        val maxChunk = 512
+        val staging = MeterStaging(maxChunk)
+
+        // Dedicated background worker for FFT, goniometer scope, phase & UI meters (zero GC/stalls on audio thread!)
+        meterJob = scope.launch(Dispatchers.Default) {
+            val fftAnalyzer = SpectrumAnalyzer(32)
+            var specTick = 0
+            var cachedBins: List<Float> = emptyList()
+            while (isActive && isPlayingFlag.get() && sessionSeq.get() == mySession) {
+                if (staging.ready.get()) {
+                    val sCount = staging.sampleCount
+                    val chunk = staging.chunk.coerceAtLeast(1)
+                    val audio = staging.audioCopy
+
+                    var sumLR = 0.0
+                    var sumL2 = 0.0
+                    var sumR2 = 0.0
+                    var sumM2 = 0.0
+                    var sumS2 = 0.0
+                    val scopePts = ArrayList<Float>(64)
+                    val step = max(1, chunk / 32)
+                    for (i in 0 until chunk) {
+                        val lv = audio[i * 2]
+                        val rv = audio[i * 2 + 1]
+                        sumLR += (lv * rv)
+                        sumL2 += (lv * lv)
+                        sumR2 += (rv * rv)
+                        val mv = (lv + rv) * 0.5
+                        val sv = (lv - rv) * 0.5
+                        sumM2 += mv * mv
+                        sumS2 += sv * sv
+                        if (i % step == 0 && scopePts.size < 64) {
+                            scopePts.add(lv)
+                            scopePts.add(rv)
+                        }
+                    }
+                    val denom = sqrt(sumL2 * sumR2)
+                    val phaseCorr = if (denom > 1e-7) (sumLR / denom).toFloat().coerceIn(-1f, 1f) else 1f
+                    val midDb = toDb(sqrt(sumM2 / chunk).toFloat())
+                    val sideDb = toDb(sqrt(sumS2 / chunk).toFloat())
+
+                    specTick++
+                    if (specTick % 2 == 0 || cachedBins.isEmpty()) {
+                        cachedBins = fftAnalyzer.computeNormalizedBins(audio, sCount, 2, sr.toFloat())
+                    }
+
+                    val vuCopy = HashMap<Int, Float>(staging.trackPeaks.size)
+                    for ((k, v) in staging.trackPeaks) vuCopy[k] = toDb(v)
+                    val peakLCopy = HashMap<Int, Float>(staging.trackPeakL.size)
+                    for ((k, v) in staging.trackPeakL) peakLCopy[k] = toDb(v)
+                    val peakRCopy = HashMap<Int, Float>(staging.trackPeakR.size)
+                    for ((k, v) in staging.trackPeakR) peakRCopy[k] = toDb(v)
+                    val busPeakLCopy = HashMap<Int, Float>(staging.busPeakL.size)
+                    for ((k, v) in staging.busPeakL) busPeakLCopy[k] = toDb(v)
+                    val busPeakRCopy = HashMap<Int, Float>(staging.busPeakR.size)
+                    for ((k, v) in staging.busPeakR) busPeakRCopy[k] = toDb(v)
+                    val snapshot = DawMeterSnapshot(
+                        trackVuDb = vuCopy,
+                        trackPeakL = peakLCopy,
+                        trackPeakR = peakRCopy,
+                        trackGrDb = HashMap(staging.trackGrDb),
+                        busPeakL = busPeakLCopy,
+                        busPeakR = busPeakRCopy,
+                        busGrDb = HashMap(staging.busGrDb),
+                        pluginGrDb = HashMap(staging.pluginGrDb),
+                        pluginOutDb = HashMap(staging.pluginOutDb),
+                        masterPeakL = toDb(staging.masterPeakL),
+                        masterPeakR = toDb(staging.masterPeakR),
+                        masterLufs = staging.mLufs,
+                        masterGrDb = staging.masterGrDb,
+                        masterPhaseCorr = phaseCorr,
+                        masterMidDb = midDb,
+                        masterSideDb = sideDb,
+                        masterSpectrumBins = cachedBins,
+                        masterScopePoints = scopePts,
+                        isClipping = max(staging.masterPeakL, staging.masterPeakR) >= 0.99f,
+                        latencyMode = staging.latencyMode
+                    )
+                    val posMs = staging.posMs
+                    staging.ready.set(false)
+                    if (sessionSeq.get() == mySession) {
+                        _positionMs.value = posMs
+                        _meters.value = snapshot
+                    }
+                }
+                delay(33L)
+            }
+        }
+
         playJob = scope.launch {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
-            val sr = sampleRate
             val mode = latencyModeRef.get()
-            val minBuf = AudioTrack.getMinBufferSize(
-                sr,
-                AudioFormat.CHANNEL_OUT_STEREO,
-                AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(4096)
-            val targetBytes = when (mode) {
-                DawLatencyMode.ZERO_LIVE -> max(minBuf * 2, 6144)
-                DawLatencyMode.ULTRA_LOW -> max(minBuf * 2, 10240)
-                DawLatencyMode.BALANCED -> max(minBuf * 3, 16384)
-                DawLatencyMode.SAFE -> max(minBuf * 4, 24576)
-            }
-            val builder = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setSampleRate(sr)
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                        .build()
-                )
-                .setBufferSizeInBytes(targetBytes)
-                .setTransferMode(AudioTrack.MODE_STREAM)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val perfMode = when (mode) {
-                    DawLatencyMode.ZERO_LIVE, DawLatencyMode.ULTRA_LOW -> AudioTrack.PERFORMANCE_MODE_LOW_LATENCY
-                    DawLatencyMode.BALANCED, DawLatencyMode.SAFE -> AudioTrack.PERFORMANCE_MODE_NONE
-                }
-                builder.setPerformanceMode(perfMode)
-            }
-            val audioTrack = builder.build()
+            val telInts = IntArray(8)
+            val telFloats = FloatArray(2)
 
-            synchronized(trackLock) {
-                if (!isActive || sessionSeq.get() != mySession || !isPlayingFlag.get()) {
-                    runCatching { audioTrack.release() }
-                    return@launch
+            // Prefer native C++17 AAudio engine (MMAP/Exclusive low-latency + lock-free ring buffer)
+            val useNativeAAudio = NativeAudioBridge.startAAudio(sr, mode)
+            var useFloat = true
+            val audioTrack: AudioTrack? = if (useNativeAAudio) {
+                _nativeStatus.value = NativeAudioBridge.getStatus(telInts, telFloats)
+                null
+            } else {
+                _nativeStatus.value = NativeAudioStatus(nativeLoaded = NativeAudioBridge.isLoaded)
+                try {
+                    buildStreamAudioTrack(sr, mode, useFloat = true)
+                } catch (_: Throwable) {
+                    useFloat = false
+                    buildStreamAudioTrack(sr, mode, useFloat = false)
                 }
-                track = audioTrack
+            }
+
+            if (audioTrack != null) {
+                synchronized(trackLock) {
+                    if (!isActive || sessionSeq.get() != mySession || !isPlayingFlag.get()) {
+                        runCatching { audioTrack.release() }
+                        return@launch
+                    }
+                    track = audioTrack
+                }
+            } else if (!isActive || sessionSeq.get() != mySession || !isPlayingFlag.get()) {
+                NativeAudioBridge.stopAAudio()
+                return@launch
             }
 
             val state = MultitrackMixerState(sr.toFloat(), isLive = true)
             val lufs = LufsTracker()
-            val fftAnalyzer = SpectrumAnalyzer(32)
-            val maxChunk = 512
             val outFloat = FloatArray(maxChunk * 2)
-            val outPcm = ShortArray(maxChunk * 2)
+            val outPcm = if (useNativeAAudio || useFloat) ShortArray(0) else ShortArray(maxChunk * 2)
             var meterTick = 0
             val declickSamples = 128
 
+            // Target ring buffer headroom for glitch-free native AAudio streaming
+            val targetNativeHeadroom = when (mode) {
+                DawLatencyMode.ZERO_LIVE -> 1024
+                DawLatencyMode.ULTRA_LOW -> 1536
+                DawLatencyMode.BALANCED -> 2560
+                DawLatencyMode.SAFE -> 4096
+            }
+
             try {
-                audioTrack.play()
+                audioTrack?.play()
                 while (isActive && isPlayingFlag.get() && sessionSeq.get() == mySession) {
                     val curMode = latencyModeRef.get()
                     val chunk = curMode.blockFrames.coerceIn(64, maxChunk)
+
+                    // For native AAudio: pace producer cleanly against SPSC ring buffer headroom
+                    if (useNativeAAudio) {
+                        if (!NativeAudioBridge.isRunning()) break
+                        val buffered = NativeAudioBridge.getBufferedFrames()
+                        if (buffered > targetNativeHeadroom) {
+                            Thread.sleep(2L)
+                            continue
+                        }
+                    }
+
                     val tracks = tracksRef.get()
                     var frame = playFrameRef.get()
                     val posMs = (frame * 1000L) / sr
@@ -212,6 +402,7 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                         frame = (restartMs * sr) / 1000L
                         playFrameRef.set(frame)
                         declickPending.set(true)
+                        if (useNativeAAudio) NativeAudioBridge.requestDeclick()
                         _positionMs.value = restartMs
                     } else if (!loopOn && posMs >= maxEndMs + 250L && !metronomeFlag.get()) {
                         playFrameRef.set(0L)
@@ -233,107 +424,83 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                     )
 
                     val doFade = declickPending.compareAndSet(true, false)
-                    val fadeLen = min(declickSamples, chunk)
                     val sampleCount = chunk * 2
-                    for (i in 0 until chunk) {
-                        val ramp = if (doFade && i < fadeLen) i.toFloat() / fadeLen else 1f
-                        var fl = outFloat[i * 2] * ramp
-                        var fr = outFloat[i * 2 + 1] * ramp
-                        if (!fl.isFinite()) fl = 0f
-                        if (!fr.isFinite()) fr = 0f
-                        outPcm[i * 2] = (fl.coerceIn(-1f, 1f) * 32767f).toInt().coerceIn(-32768, 32767).toShort()
-                        outPcm[i * 2 + 1] = (fr.coerceIn(-1f, 1f) * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+                    if (useNativeAAudio) {
+                        if (doFade) NativeAudioBridge.requestDeclick()
+                        var writtenTotal = 0
+                        var retries = 0
+                        while (writtenTotal < chunk && isActive && isPlayingFlag.get() && sessionSeq.get() == mySession) {
+                            val w = NativeAudioBridge.writeStereoFloat(outFloat, writtenTotal * 2, chunk - writtenTotal)
+                            if (w > 0) {
+                                writtenTotal += w
+                            } else {
+                                if (++retries > 40) break
+                                Thread.sleep(1L)
+                            }
+                        }
+                    } else if (audioTrack != null) {
+                        val written = if (useFloat) {
+                            if (doFade) {
+                                val fadeLen = min(declickSamples, chunk)
+                                for (i in 0 until fadeLen) {
+                                    val ramp = i.toFloat() / fadeLen
+                                    outFloat[i * 2] *= ramp
+                                    outFloat[i * 2 + 1] *= ramp
+                                }
+                            }
+                            audioTrack.write(outFloat, 0, sampleCount, AudioTrack.WRITE_BLOCKING)
+                        } else {
+                            val fadeLen = min(declickSamples, chunk)
+                            for (i in 0 until chunk) {
+                                val ramp = if (doFade && i < fadeLen) i.toFloat() / fadeLen else 1f
+                                var fl = outFloat[i * 2] * ramp
+                                var fr = outFloat[i * 2 + 1] * ramp
+                                if (!fl.isFinite()) fl = 0f
+                                if (!fr.isFinite()) fr = 0f
+                                outPcm[i * 2] = (fl.coerceIn(-1f, 1f) * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+                                outPcm[i * 2 + 1] = (fr.coerceIn(-1f, 1f) * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+                            }
+                            audioTrack.write(outPcm, 0, sampleCount, AudioTrack.WRITE_BLOCKING)
+                        }
+                        if (written < 0) break
                     }
-                    val written = audioTrack.write(outPcm, 0, sampleCount, AudioTrack.WRITE_BLOCKING)
-                    if (written < 0) break
 
                     val next = frame + chunk
                     playFrameRef.set(next)
 
-                    // Throttle UI meter emissions to ~30 Hz & snapshot mutable maps safely (zero CME / GC stutter)
-                    meterTick++
-                    val emitEvery = when {
-                        chunk <= 64 -> 24
-                        chunk <= 128 -> 12
-                        chunk <= 256 -> 6
-                        else -> 3
-                    }
                     val dt = chunk.toFloat() / sr
                     val mLufs = lufs.update(meterOut.masterRms, dt)
-                    if (meterTick % emitEvery == 0 && sessionSeq.get() == mySession) {
-                        _positionMs.value = (next * 1000L) / sr
-                        val vuCopy = HashMap<Int, Float>(meterOut.trackPeaks.size)
-                        for ((k, v) in meterOut.trackPeaks) vuCopy[k] = toDb(v)
-                        val peakLCopy = HashMap<Int, Float>(meterOut.trackPeakL.size)
-                        for ((k, v) in meterOut.trackPeakL) peakLCopy[k] = toDb(v)
-                        val peakRCopy = HashMap<Int, Float>(meterOut.trackPeakR.size)
-                        for ((k, v) in meterOut.trackPeakR) peakRCopy[k] = toDb(v)
-
-                        // Compute Phase Correlation, Mid/Side RMS & Goniometer Scope only at ~30 Hz UI tick
-                        var sumLR = 0.0
-                        var sumL2 = 0.0
-                        var sumR2 = 0.0
-                        var sumM2 = 0.0
-                        var sumS2 = 0.0
-                        val scopePts = ArrayList<Float>(64)
-                        val step = max(1, chunk / 32)
-                        for (i in 0 until chunk) {
-                            val lv = outFloat[i * 2]
-                            val rv = outFloat[i * 2 + 1]
-                            sumLR += (lv * rv)
-                            sumL2 += (lv * lv)
-                            sumR2 += (rv * rv)
-                            val mv = (lv + rv) * 0.5
-                            val sv = (lv - rv) * 0.5
-                            sumM2 += mv * mv
-                            sumS2 += sv * sv
-                            if (i % step == 0 && scopePts.size < 64) {
-                                scopePts.add(lv)
-                                scopePts.add(rv)
-                            }
+                    meterTick++
+                    val emitEvery = when {
+                        chunk <= 64 -> 18
+                        chunk <= 128 -> 9
+                        chunk <= 256 -> 5
+                        else -> 2
+                    }
+                    // Wait-free handoff: never block audio thread or allocate FFT/maps here!
+                    if (meterTick % emitEvery == 0 && !staging.ready.get()) {
+                        if (useNativeAAudio) {
+                            _nativeStatus.value = NativeAudioBridge.getStatus(telInts, telFloats)
                         }
-                        val denom = sqrt(sumL2 * sumR2)
-                        val phaseCorr = if (denom > 1e-7) (sumLR / denom).toFloat().coerceIn(-1f, 1f) else 1f
-                        val midDb = toDb(sqrt(sumM2 / chunk.coerceAtLeast(1)).toFloat())
-                        val sideDb = toDb(sqrt(sumS2 / chunk.coerceAtLeast(1)).toFloat())
-                        // Throttle 512-pt FFT to ~15 Hz so heavy DSP chains never stall the audio write loop
-                        val specBins = if ((meterTick / emitEvery) % 2 == 0) {
-                            fftAnalyzer.computeNormalizedBins(outFloat, sampleCount, 2, sr.toFloat())
-                        } else {
-                            _meters.value.masterSpectrumBins
-                        }
-
-                        val busPeakLCopy = HashMap<Int, Float>(meterOut.busPeakL.size)
-                        for ((k, v) in meterOut.busPeakL) busPeakLCopy[k] = toDb(v)
-                        val busPeakRCopy = HashMap<Int, Float>(meterOut.busPeakR.size)
-                        for ((k, v) in meterOut.busPeakR) busPeakRCopy[k] = toDb(v)
-
-                        _meters.value = DawMeterSnapshot(
-                            trackVuDb = vuCopy,
-                            trackPeakL = peakLCopy,
-                            trackPeakR = peakRCopy,
-                            trackGrDb = HashMap(meterOut.trackGrDb),
-                            busPeakL = busPeakLCopy,
-                            busPeakR = busPeakRCopy,
-                            busGrDb = HashMap(meterOut.busGrDb),
-                            pluginGrDb = HashMap(meterOut.pluginGrDb),
-                            pluginOutDb = HashMap(meterOut.pluginOutDb),
-                            masterPeakL = toDb(meterOut.masterPeakL),
-                            masterPeakR = toDb(meterOut.masterPeakR),
-                            masterLufs = mLufs,
-                            masterGrDb = meterOut.masterGrDb,
-                            masterPhaseCorr = phaseCorr,
-                            masterMidDb = midDb,
-                            masterSideDb = sideDb,
-                            masterSpectrumBins = specBins,
-                            masterScopePoints = scopePts,
-                            isClipping = max(meterOut.masterPeakL, meterOut.masterPeakR) >= 0.99f,
-                            latencyMode = curMode
+                        staging.capture(
+                            outFloat = outFloat,
+                            countSamples = sampleCount,
+                            frames = chunk,
+                            positionMs = (next * 1000L) / sr,
+                            lufsDb = mLufs,
+                            mode = curMode,
+                            meters = meterOut
                         )
+                        staging.ready.set(true)
                     }
                 }
-                } finally {
-                    state.releaseLiveRefs()
+            } finally {
+                state.releaseLiveRefs()
+                if (useNativeAAudio) {
+                    NativeAudioBridge.stopAAudio()
+                    _nativeStatus.value = NativeAudioStatus(nativeLoaded = NativeAudioBridge.isLoaded)
+                }
+                if (audioTrack != null) {
                     synchronized(trackLock) {
                         runCatching {
                             audioTrack.pause()
@@ -343,12 +510,15 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                         runCatching { audioTrack.release() }
                         if (track === audioTrack) track = null
                     }
-                    if (sessionSeq.get() == mySession) {
-                        isPlayingFlag.set(false)
-                        _isPlaying.value = false
-                        _meters.value = DawMeterSnapshot(latencyMode = latencyModeRef.get())
-                    }
                 }
+                if (sessionSeq.get() == mySession) {
+                    isPlayingFlag.set(false)
+                    meterJob?.cancel()
+                    meterJob = null
+                    _isPlaying.value = false
+                    _meters.value = DawMeterSnapshot(latencyMode = latencyModeRef.get())
+                }
+            }
         }
     }
 
@@ -361,6 +531,10 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
         isPlayingFlag.set(false)
         playJob?.cancel()
         playJob = null
+        meterJob?.cancel()
+        meterJob = null
+        NativeAudioBridge.stopAAudio()
+        _nativeStatus.value = NativeAudioStatus(nativeLoaded = NativeAudioBridge.isLoaded)
         synchronized(trackLock) {
             // Only pause/flush here — the IO coroutine's finally block exclusively releases AudioTrack!
             runCatching {
@@ -436,6 +610,7 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
     private class MultitrackMixerState(private val sr: Float, private val isLive: Boolean = false) {
         private val trackFxChains = mutableMapOf<Int, TrackPluginChainState>()
         private val busFxChains = mutableMapOf<Int, TrackPluginChainState>()
+        private val masterFxChain = TrackPluginChainState(sr)
         private val busBuffersL = Array(MAX_CUSTOM_BUSES) { FloatArray(2048) }
         private val busBuffersR = Array(MAX_CUSTOM_BUSES) { FloatArray(2048) }
         private val busSlotById = HashMap<Int, Int>(MAX_CUSTOM_BUSES)
@@ -448,6 +623,14 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
         private var lastMHpf = -1f; private var lastMLow = Float.NaN; private var lastMMid = Float.NaN; private var lastMHigh = Float.NaN
         private var mCompEnv = 0.0
         private var mCompGain = 1.0
+        private var mCompTarget = 1.0
+        private var smoothMasterGain = 1f
+        private var smoothMasterWidth = 1f
+        private var masterStateInit = false
+        private var limiterGain = 1f
+        private val sendSlots = IntArray(MAX_CUSTOM_BUSES)
+        private val sendAmts = FloatArray(MAX_CUSTOM_BUSES)
+        private val sendPre = BooleanArray(MAX_CUSTOM_BUSES)
 
         // Flagship AUX REV Send Bus — powered directly by KOBIR VINTAGE VERB (22-Algo 8-Ch FDN)
         private val auxVintageVerb = KobirVintageVerbEngine(sr.toDouble())
@@ -471,8 +654,6 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                 }
             }
         }
-
-        private var limiterGain = 1f
 
         private val scratchL = FloatArray(2048)
         private val scratchR = FloatArray(2048)
@@ -629,7 +810,17 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                 val dlyAmt = t.delaySend.coerceIn(0f, 1f)
                 val hasAuto = t.automationPoints.isNotEmpty()
                 val directBusSlot = t.outputBusId?.let { busSlotById[it] }
-                val hasBusSends = t.busSends.isNotEmpty() && activeBusCount > 0
+                var sendCount = 0
+                if (t.busSends.isNotEmpty() && activeBusCount > 0) {
+                    for ((bId, sendAmt) in t.busSends) {
+                        if (sendAmt <= 0.005f || sendCount >= MAX_CUSTOM_BUSES) continue
+                        val bSlot = busSlotById[bId] ?: continue
+                        sendSlots[sendCount] = bSlot
+                        sendAmts[sendCount] = sendAmt.coerceIn(0f, 1f)
+                        sendPre[sendCount] = bId in t.busPreFader
+                        sendCount++
+                    }
+                }
                 for (i in 0 until n) {
                     val autoG = if (hasAuto) {
                         val posMs = ((startFrame + i) * 1000f) / sr
@@ -649,19 +840,16 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                         mixR[i] += outR
                     }
 
-                    // Per-bus Aux Sends (supports Pre-Fader OR Post-Fader!)
-                    if (hasBusSends) {
-                        for ((bId, sendAmt) in t.busSends) {
-                            if (sendAmt <= 0.005f) continue
-                            val bSlot = busSlotById[bId] ?: continue
-                            val s = sendAmt.coerceIn(0f, 1f)
-                            if (bId in t.busPreFader) {
-                                busBuffersL[bSlot][i] += preL * s
-                                busBuffersR[bSlot][i] += preR * s
-                            } else {
-                                busBuffersL[bSlot][i] += outL * s
-                                busBuffersR[bSlot][i] += outR * s
-                            }
+                    // Per-bus Aux Sends (zero-allocation pre-resolved arrays!)
+                    for (si in 0 until sendCount) {
+                        val bSlot = sendSlots[si]
+                        val s = sendAmts[si]
+                        if (sendPre[si]) {
+                            busBuffersL[bSlot][i] += preL * s
+                            busBuffersR[bSlot][i] += preR * s
+                        } else {
+                            busBuffersL[bSlot][i] += outL * s
+                            busBuffersR[bSlot][i] += outR * s
                         }
                     }
 
@@ -771,70 +959,34 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                 }
             }
 
-            // === Dedicated Inline Mastering Bus Processing Chain (with instant A/B Bypass!) ===
+            // === Custom 10-Slot Master Bus Flagship Plugin Chain (with instant A/B Bypass!) ===
             var masterLimGrDb = 0f
-            if (!masterFx.masterBypass) {
-                val srD = sr.toDouble()
-                if (masterFx.eqEnabled) {
-                    val hp = masterFx.hpfHz.coerceIn(20f, 180f)
-                    if (abs(hp - lastMHpf) > 1f) { mHpfL.setHighPass(hp.toDouble(), srD, 0.7071); mHpfR.copyFrom(mHpfL); lastMHpf = hp }
-                    if (lastMLow.isNaN() || abs(masterFx.lowDb - lastMLow) > 0.1f) {
-                        mLowL.setLowShelf(120.0, masterFx.lowDb.toDouble(), srD, 0.7071); mLowR.copyFrom(mLowL); lastMLow = masterFx.lowDb
-                    }
-                    if (lastMMid.isNaN() || abs(masterFx.midDb - lastMMid) > 0.1f) {
-                        mMidL.setPeaking(1400.0, masterFx.midDb.toDouble(), 0.9, srD); mMidR.copyFrom(mMidL); lastMMid = masterFx.midDb
-                    }
-                    val hiTot = (masterFx.highDb + masterFx.airDb * 0.6f).coerceIn(-12f, 12f)
-                    if (lastMHigh.isNaN() || abs(hiTot - lastMHigh) > 0.1f) {
-                        mHighL.setHighShelf(8000.0, hiTot.toDouble(), srD, 0.7071); mHighR.copyFrom(mHighL); lastMHigh = hiTot
-                    }
-                    for (i in 0 until n) {
-                        mixL[i] = mHighL.process(mMidL.process(mLowL.process(mHpfL.process(mixL[i].toDouble())))).toFloat()
-                        mixR[i] = mHighR.process(mMidR.process(mLowR.process(mHpfR.process(mixR[i].toDouble())))).toFloat()
-                    }
-                }
-                if (masterFx.compEnabled) {
-                    val thrDb = masterFx.compThresholdDb.toDouble().coerceIn(-36.0, 0.0)
-                    val ratio = masterFx.compRatio.toDouble().coerceIn(1.5, 10.0)
-                    val mk = Math.pow(10.0, masterFx.compMakeupDb.coerceIn(-6f, 12f) / 20.0)
-                    val att = exp(-1.0 / (0.012 * srD))
-                    val rel = exp(-1.0 / (0.140 * srD))
-                    for (i in 0 until n) {
-                        val pk = max(abs(mixL[i]), abs(mixR[i])).toDouble()
-                        mCompEnv = if (pk > mCompEnv) att * mCompEnv + (1.0 - att) * pk else rel * mCompEnv + (1.0 - rel) * pk
-                        val lvDb = 20.0 * log10(max(mCompEnv, 1e-5))
-                        val over = (lvDb - thrDb).coerceAtLeast(0.0)
-                        val grDb = -over * (1.0 - 1.0 / ratio)
-                        val tgt = Math.pow(10.0, grDb / 20.0) * mk
-                        mCompGain += (tgt - mCompGain) * 0.12
-                        mixL[i] = (mixL[i] * mCompGain).toFloat()
-                        mixR[i] = (mixR[i] * mCompGain).toFloat()
-                    }
-                }
-                if (masterFx.tapeEnabled && masterFx.tapeDrive > 0.01f) {
-                    val drv = 1.0 + masterFx.tapeDrive.coerceIn(0f, 1f) * 1.4
-                    for (i in 0 until n) {
-                        mixL[i] = (kotlin.math.tanh(mixL[i] * drv) / drv).toFloat()
-                        mixR[i] = (kotlin.math.tanh(mixR[i] * drv) / drv).toFloat()
-                    }
-                }
-
-                // Master M/S Stereo Width Imager
-                val width = masterFx.stereoWidth.coerceIn(0f, 2f)
-                if (abs(width - 1f) > 0.01f) {
-                    for (i in 0 until n) {
-                        val mid = (mixL[i] + mixR[i]) * 0.5f
-                        val side = (mixL[i] - mixR[i]) * 0.5f * width
-                        mixL[i] = mid + side
-                        mixR[i] = mid - side
-                    }
+            if (!masterFx.masterBypass && masterFx.masterPlugins.isNotEmpty()) {
+                masterFxChain.processBlock(
+                    left = mixL,
+                    right = mixR,
+                    count = n,
+                    plugins = masterFx.masterPlugins,
+                    legacyEq = DawTrackFx(),
+                    bpm = bpm
+                )
+                pluginGrDb.putAll(masterFxChain.lastPluginGrDb)
+                pluginOutDb.putAll(masterFxChain.lastPluginOutDb)
+                if (masterFxChain.lastGainReductionDb < masterLimGrDb) {
+                    masterLimGrDb = masterFxChain.lastGainReductionDb
                 }
             }
 
-            // Master Bus Gain + Soft-Knee Analog Headroom & Smooth True-Peak Limiter
+            // Master Bus Gain + Soft-Knee Analog Headroom & Safety Limiter
             val driveDb = if (masterFx.masterBypass) 0f else masterFx.limiterDriveDb.coerceIn(0f, 14f)
-            val mGain = DspEngine.dbToLinear((masterGainDb + driveDb).coerceIn(-24f, 18f))
+            val targetMGain = DspEngine.dbToLinear((masterGainDb + driveDb).coerceIn(-24f, 18f))
+            if (!masterStateInit) {
+                smoothMasterGain = targetMGain
+                smoothMasterWidth = masterFx.stereoWidth.coerceIn(0f, 2f)
+                masterStateInit = true
+            }
             val ceil = DspEngine.dbToLinear(masterFx.limiterCeilingDb.coerceIn(-6f, -0.3f))
+            val limAtt = exp(-1f / (0.0012f * sr))
             val limRel = exp(-1f / (0.085f * sr))
             var mPeakL = 0f
             var mPeakR = 0f
@@ -842,19 +994,27 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
             var sumSq = 0.0
 
             for (i in 0 until n) {
-                var l = mixL[i] * mGain
-                var r = mixR[i] * mGain
+                smoothMasterGain += (targetMGain - smoothMasterGain) * 0.01f
+                var l = mixL[i] * smoothMasterGain
+                var r = mixR[i] * smoothMasterGain
                 if (!l.isFinite()) l = 0f
                 if (!r.isFinite()) r = 0f
-                // Gentle analog soft-knee before brickwall limiter keeps hot mixes warm instead of crackling
+                // Gentle analog soft-knee before limiter keeps hot mixes warm instead of crackling
                 if (abs(l) > 0.85f) l = kotlin.math.tanh(l * 0.9f) / 0.9f
                 if (abs(r) > 0.85f) r = kotlin.math.tanh(r * 0.9f) / 0.9f
                 val peak = max(abs(l), abs(r))
                 val des = if (peak > ceil) ceil / peak else 1f
-                limiterGain = if (des < limiterGain) des else limRel * limiterGain + (1f - limRel)
+                limiterGain = if (des < limiterGain) {
+                    limAtt * limiterGain + (1f - limAtt) * des
+                } else {
+                    limRel * limiterGain + (1f - limRel)
+                }
                 if (limiterGain < minLimG) minLimG = limiterGain
-                l = (l * limiterGain).coerceIn(-1f, 1f)
-                r = (r * limiterGain).coerceIn(-1f, 1f)
+                l *= limiterGain
+                r *= limiterGain
+                // Soft ceiling safety guard prevents digital square clipping on sudden transients
+                if (abs(l) > ceil) l = kotlin.math.tanh(l / ceil) * ceil
+                if (abs(r) > ceil) r = kotlin.math.tanh(r / ceil) * ceil
                 out[i * 2] = l
                 out[i * 2 + 1] = r
                 val al = abs(l); val ar = abs(r)
@@ -862,7 +1022,7 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                 if (ar > mPeakR) mPeakR = ar
                 sumSq += (l * l + r * r) * 0.5
             }
-            masterLimGrDb = (20f * log10(max(minLimG, 1e-3f))).coerceAtMost(0f)
+            masterLimGrDb = min(masterLimGrDb, (20f * log10(max(minLimG, 1e-3f))).coerceAtMost(0f))
 
             return MixBlockMeters(
                 trackPeaks = trackPeaks,

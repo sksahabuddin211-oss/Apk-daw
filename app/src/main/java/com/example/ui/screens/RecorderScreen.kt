@@ -22,7 +22,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.rounded.ArrowDropDown
@@ -139,29 +141,49 @@ fun RecorderScreen(
     val meterTelemetry = if (isPlaying && phase == RecordingPhase.IDLE) playTelemetry else telemetry
     val selectedMicName = availableMics.firstOrNull { it.id == (selectedDeviceId ?: -1) }?.name ?: "System Default Mic"
 
+    BackHandler { onNavigate(StudioRoute.HOME) }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            StudioSectionHeader(
-                title = "Studio Recorder",
-                subtitle = "Lossless PCM AudioRecord Engine",
-                trailing = {
-                    val badgeText = when (phase) {
-                        RecordingPhase.RECORDING -> "REC LIVE"
-                        RecordingPhase.PAUSED -> "PAUSED"
-                        RecordingPhase.IDLE -> "STANDBY"
-                    }
-                    val badgeColor = when (phase) {
-                        RecordingPhase.RECORDING -> LedRecordRed
-                        RecordingPhase.PAUSED -> LedAmberWarn
-                        RecordingPhase.IDLE -> CyanStudio
-                    }
-                    StudioBadge(text = badgeText, accent = badgeColor)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                IconButton(
+                    onClick = { onNavigate(StudioRoute.HOME) },
+                    modifier = Modifier.testTag("recorder_back_home_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back to Home",
+                        tint = BrushedSilverBright
+                    )
                 }
-            )
+                Box(modifier = Modifier.weight(1f)) {
+                    StudioSectionHeader(
+                        title = "Studio Recorder",
+                        subtitle = "Lossless PCM AudioRecord Engine",
+                        trailing = {
+                            val badgeText = when (phase) {
+                                RecordingPhase.RECORDING -> "REC LIVE"
+                                RecordingPhase.PAUSED -> "PAUSED"
+                                RecordingPhase.IDLE -> "STANDBY"
+                            }
+                            val badgeColor = when (phase) {
+                                RecordingPhase.RECORDING -> LedRecordRed
+                                RecordingPhase.PAUSED -> LedAmberWarn
+                                RecordingPhase.IDLE -> CyanStudio
+                            }
+                            StudioBadge(text = badgeText, accent = badgeColor)
+                        }
+                    )
+                }
+            }
         }
 
         if (!hasMicPermission) {

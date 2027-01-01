@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,381 +18,416 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.audio.ExportFormat
+import com.example.audio.DawFxPlugin
+import com.example.audio.DawPluginType
 import com.example.ui.MultitrackDawController
-import com.example.ui.components.CompactPill
+import com.example.ui.components.AePluginPickerDialog
+import com.example.ui.components.DawExportDialog
 import com.example.ui.components.DualLedLadderMeter
-import com.example.ui.components.La2aAnalogVuMeter
-import com.example.ui.components.MasteringAnalyzerCard
-import com.example.ui.components.RotaryKnob
-import com.example.ui.components.WavesAmberLcdDigits
-import com.example.ui.components.WavesLcdBezel
-import com.example.ui.components.WavesRackUnitChassis
-import com.example.ui.components.WavesRockerSwitch
-import com.example.ui.components.WavesVerticalRackFader
-import com.example.ui.theme.CyanStudio
-import com.example.ui.theme.DawThemeStore
-import com.example.ui.theme.LedAmberWarn
+import com.example.ui.components.KobirClarityAiFace
+import com.example.ui.components.KobirFreshAirFace
+import com.example.ui.components.KobirHDelayFace
+import com.example.ui.components.KobirMasterLevelFace
+import com.example.ui.components.KobirProDsFace
+import com.example.ui.components.KobirProQFace
+import com.example.ui.components.KobirTubeCl1bFace
+import com.example.ui.components.KobirVintageVerbFace
+import com.example.ui.components.ProHorizontalSlider
+import com.example.ui.components.slideUpPluginAccent
 import com.example.ui.theme.LedGreenSafe
 import com.example.ui.theme.LedRecordRed
-import com.example.ui.theme.LocalDawTheme
 import com.example.ui.theme.MonoFontFamily
-import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.roundToInt
 
 /**
- * Full-Screen Hardware Mastering Studio Console for Kobir Studio:
- * - Real-time LUFS Loudness vs Target Meter Bridge + True-Peak dBTP + Limiter GR + Dual Stereo LED Ladders
- * - One-tap Auto-Master Analyzer & Streaming Presets (Spotify -14, YouTube -14, Apple -16, Club -9, Podcast -16, Warm Tape)
- * - Instant A/B Bypass compare switch
- * - 6 Toggleable Hardware Rack Modules: HPF/EQ/Air, Soothe Harshness Tamer, Glue Comp, Tape Warmth, M/S Stereo Width, True-Peak Limiter
- * - Direct Export Master WAV & Share MP3 controls
+ * Custom 10-Slot Plugin Mastering Screen (all fixed EQ/Comp/Soothe/Tape presets removed!).
+ * Users build their own mastering chain using any of the 8 flagship Kobir plugins,
+ * open any slot full-screen, monitor live LUFS/Peak/GR, and open the dedicated Export/Render dialog.
  */
 @Composable
 fun DawMasteringScreen(daw: MultitrackDawController) {
+    val tracks by daw.tracks.collectAsStateWithLifecycle()
     val masterFx by daw.masterFx.collectAsStateWithLifecycle()
+    val masterGainDb by daw.masterGainDb.collectAsStateWithLifecycle()
     val meters by daw.engine.meters.collectAsStateWithLifecycle()
     val isPlaying by daw.engine.isPlaying.collectAsStateWithLifecycle()
     val isExporting by daw.isExporting.collectAsStateWithLifecycle()
-    val isAutoMastering by daw.isAutoMastering.collectAsStateWithLifecycle()
-    val theme = LocalDawTheme.current
+    val exportProgress by daw.exportProgress.collectAsStateWithLifecycle()
+    val lastUsed by daw.lastUsedPlugins.collectAsStateWithLifecycle()
+    val totalDurationMs by daw.engine.totalDurationMs.collectAsStateWithLifecycle()
+    val projectName by daw.currentProjectName.collectAsStateWithLifecycle()
 
-    BackHandler { daw.closeOverlay() }
+    var pickerSlotIndex by remember { mutableStateOf<Int?>(null) }
+    var focusedPluginId by remember { mutableStateOf<Int?>(null) }
+    var showExportDialog by remember { mutableStateOf(false) }
 
-    val peakMax = max(meters.masterPeakL, meters.masterPeakR)
-    val lufsText = if (meters.masterLufs <= -58f) "--.-" else "${"%.1f".format(meters.masterLufs)}"
-    val peakText = if (peakMax <= -58f) "--.-" else "${"%.1f".format(peakMax)}"
-    val grText = "${"%.1f".format(meters.masterGrDb)}"
-    val targetGold = Color(0xFFFFD066)
+    val slots = remember(masterFx.masterPlugins) { masterFx.masterSlotsArray() }
+    val focusedPlugin: DawFxPlugin? = remember(slots, focusedPluginId) {
+        focusedPluginId?.let { id -> slots.firstOrNull { it?.id == id } }
+    }
+    val focusedSlotIdx = slots.indexOfFirst { it?.id != null && it.id == focusedPlugin?.id }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(theme.bgVoid)
-    ) {
-        // Header Bar with Back, A/B Bypass, Theme Switcher, and Play
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(theme.headerTop, theme.headerBottom)))
-                .border(0.8.dp, theme.border)
-                .padding(horizontal = 8.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
+    BackHandler {
+        when {
+            showExportDialog -> showExportDialog = false
+            pickerSlotIndex != null -> pickerSlotIndex = null
+            focusedPlugin != null -> focusedPluginId = null
+            else -> daw.closeOverlay()
+        }
+    }
+
+    // FULL-SCREEN PLUGIN EDITOR FOR MASTER SLOT
+    if (focusedPlugin != null) {
+        Column(modifier = Modifier.fillMaxSize().background(Color(0xFF0A0A0D))) {
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(theme.rackWell)
-                    .border(0.8.dp, theme.borderSoft, RoundedCornerShape(6.dp))
-                    .clickable { daw.closeOverlay() }
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .fillMaxWidth()
+                    .height(36.dp)
+                    .background(Brush.verticalGradient(listOf(Color(0xFFECEFF4), Color(0xFFBAC1CB))))
+                    .border(0.8.dp, Color(0xFF6B7280))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = theme.textBright, modifier = Modifier.size(16.dp))
-                Text("DAW", fontFamily = MonoFontFamily, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = theme.textBright)
-            }
-
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("MASTERING STUDIO", fontFamily = MonoFontFamily, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = targetGold, letterSpacing = 1.sp)
-                Text(masterFx.masterPresetName.uppercase(), fontFamily = MonoFontFamily, fontSize = 7.5.sp, color = theme.textDim)
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                CompactPill(
-                    label = if (masterFx.masterBypass) "RAW (A)" else "MASTER (B)",
-                    enabled = true,
-                    color = if (masterFx.masterBypass) LedAmberWarn else LedGreenSafe
-                ) {
-                    daw.setMasterFx { it.copy(masterBypass = !it.masterBypass) }
-                }
-
-                Box(
+                Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(5.dp))
-                        .background(theme.accentDim)
-                        .border(0.8.dp, theme.accent, RoundedCornerShape(5.dp))
-                        .clickable { DawThemeStore.cycleTheme() }
-                        .padding(horizontal = 6.dp, vertical = 5.dp)
+                        .background(Color(0xFF232830))
+                        .clickable { focusedPluginId = null }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(theme.mode.shortBadge, fontFamily = MonoFontFamily, fontSize = 7.5.sp, fontWeight = FontWeight.Bold, color = theme.accentSoft)
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White, modifier = Modifier.size(14.dp))
+                    Text("MASTER", fontFamily = MonoFontFamily, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 }
-
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (isPlaying) LedGreenSafe else theme.rackWell)
-                        .border(0.8.dp, theme.borderSoft, RoundedCornerShape(6.dp))
-                        .clickable { daw.engine.togglePlay() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = "Audition Master",
-                        tint = if (isPlaying) theme.bgVoid else LedGreenSafe,
-                        modifier = Modifier.size(19.dp)
-                    )
+                Text(
+                    text = "MASTER S${focusedSlotIdx + 1} • ${focusedPlugin.type.displayName.uppercase()}",
+                    fontFamily = MonoFontFamily,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF14181F)
+                )
+                MasterBarPill(if (focusedPlugin.enabled) "ACTIVE" else "MUTED", if (focusedPlugin.enabled) Color(0xFF16A34A) else Color(0xFFDC2626)) {
+                    daw.toggleMasterPluginEnabled(focusedPlugin.id)
+                }
+                MasterBarPill("CHANGE", Color(0xFF0A74DA)) {
+                    if (focusedSlotIdx >= 0) pickerSlotIndex = focusedSlotIdx
+                }
+                MasterBarPill("REMOVE", Color(0xFF475569)) {
+                    daw.removePluginFromMaster(focusedPlugin.id)
+                    focusedPluginId = null
+                }
+                MasterBarPill(if (isPlaying) "PAUSE" else "PLAY", Color(0xFF15803D)) {
+                    daw.engine.togglePlay()
+                }
+            }
+            Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(4.dp), contentAlignment = Alignment.Center) {
+                when (focusedPlugin.type) {
+                    DawPluginType.KOBIR_PRO_Q -> KobirProQFace(pluginId = focusedPlugin.id)
+                    DawPluginType.KOBIR_PRO_DS -> KobirProDsFace(pluginId = focusedPlugin.id)
+                    DawPluginType.KOBIR_CLARITY_AI -> KobirClarityAiFace(pluginId = focusedPlugin.id)
+                    DawPluginType.KOBIR_TUBE_CL1B -> KobirTubeCl1bFace(pluginId = focusedPlugin.id)
+                    DawPluginType.KOBIR_FRESH_AIR -> KobirFreshAirFace(pluginId = focusedPlugin.id)
+                    DawPluginType.KOBIR_VINTAGE_VERB -> KobirVintageVerbFace(pluginId = focusedPlugin.id)
+                    DawPluginType.KOBIR_H_DELAY -> KobirHDelayFace(pluginId = focusedPlugin.id)
+                    DawPluginType.KOBIR_MASTER_LEVEL -> KobirMasterLevelFace(pluginId = focusedPlugin.id)
                 }
             }
         }
+    } else {
+        // MAIN 10-SLOT CUSTOM MASTER PLUGIN CHAIN
+        val peakMax = max(meters.masterPeakL, meters.masterPeakR)
+        val lufsText = if (meters.masterLufs <= -58f) "--.-" else "${"%.1f".format(meters.masterLufs)}"
+        val peakText = if (peakMax <= -58f) "--.-" else "${"%.1f".format(peakMax)}"
 
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            // === 1. Master Loudness Meter Bridge (LUFS / dBTP / Limiter GR) ===
-            WavesRackUnitChassis(
-                title = "LOUDNESS METER BRIDGE",
-                subtitle = "TARGET ${"%.0f".format(masterFx.targetLufs)} LUFS • TRUE PEAK LIMITING",
-                faceplateTop = Color(0xFF282B33),
-                faceplateMid = Color(0xFF1A1D23),
-                faceplateBottom = Color(0xFF111318),
-                bezelColor = Color(0xFF565E6B),
-                titleColor = targetGold,
-                accentColor = if (meters.isClipping) LedRecordRed else LedGreenSafe,
-                enabled = !masterFx.masterBypass,
-                onToggleEnabled = { daw.setMasterFx { it.copy(masterBypass = !it.masterBypass) } }
+        Column(modifier = Modifier.fillMaxSize().background(Color(0xFF16191F))) {
+            // Brushed Silver Top Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(42.dp)
+                    .background(Brush.verticalGradient(listOf(Color(0xFFF0F2F6), Color(0xFFB8C0CB))))
+                    .border(0.8.dp, Color(0xFF5D6572))
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFF232830))
+                        .clickable { daw.closeOverlay() }
+                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                        .testTag("master_back_btn"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    WavesAmberLcdDigits(lufsText, "LUFS INT", if (meters.masterLufs > masterFx.targetLufs + 1.5f) LedRecordRed else targetGold, Modifier.weight(1f))
-                    Spacer(Modifier.width(6.dp))
-                    WavesAmberLcdDigits(peakText, "PEAK dB", if (peakMax >= -0.3f) LedRecordRed else LedGreenSafe, Modifier.weight(1f))
-                    Spacer(Modifier.width(6.dp))
-                    WavesAmberLcdDigits(grText, "LIM GR", if (meters.masterGrDb < -5f) LedAmberWarn else CyanStudio, Modifier.weight(1f))
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White, modifier = Modifier.size(15.dp))
+                    Text("DAW", fontFamily = MonoFontFamily, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 }
 
-                // Visual Stereo Bar + Target Match Status
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFF0C0F14))
-                        .border(0.8.dp, Color(0xFF3E4652), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("MASTER BUS • CUSTOM PLUGIN CHAIN", fontFamily = MonoFontFamily, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF14181F), letterSpacing = 0.8.sp)
+                    Text("${masterFx.activeMasterPluginCount}/10 Plugins Active • Insert Any Flagship Processor", fontFamily = MonoFontFamily, fontSize = 7.5.sp, color = Color(0xFF424B58))
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MasterBarPill(
+                        label = if (masterFx.masterBypass) "RAW (A)" else "FX ON (B)",
+                        bg = if (masterFx.masterBypass) Color(0xFFD97706) else Color(0xFF16A34A)
+                    ) { daw.setMasterFx { it.copy(masterBypass = !it.masterBypass) } }
+
+                    if (masterFx.masterPlugins.isNotEmpty()) {
+                        MasterBarPill("CLEAR", Color(0xFFDC2626)) { daw.clearMasterPlugins() }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isPlaying) LedGreenSafe else Color(0xFF232830))
+                            .clickable { daw.engine.togglePlay() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play", tint = if (isPlaying) Color(0xFF0A140C) else LedGreenSafe, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+
+            // Center Area: 10-Slot Chain + Right Meter Bridge
+            Row(
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Left: 10-Slot Wired Master Chain
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    La2aAnalogVuMeter(
-                        valueDb = if (meters.masterGrDb < -0.2f) meters.masterGrDb else peakMax,
-                        showOutputMode = meters.masterGrDb >= -0.2f,
-                        modifier = Modifier.weight(1f).height(88.dp)
-                    )
+                    Row(modifier = Modifier.weight(1f).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        MasterNodeCap("IN")
+                        for (i in 0 until 5) {
+                            MasterWire()
+                            val p = slots[i]
+                            MasterSlotCard(i, p, Modifier.weight(1f).fillMaxHeight()) {
+                                if (p == null) pickerSlotIndex = i else focusedPluginId = p.id
+                            }
+                        }
+                    }
+                    Row(modifier = Modifier.weight(1f).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        for (i in 5 until 10) {
+                            if (i > 5) MasterWire()
+                            val p = slots[i]
+                            MasterSlotCard(i, p, Modifier.weight(1f).fillMaxHeight()) {
+                                if (p == null) pickerSlotIndex = i else focusedPluginId = p.id
+                            }
+                        }
+                        MasterWire()
+                        MasterNodeCap("OUT")
+                    }
+                }
+
+                // Right: Recessed Meter & Output Gain Strip
+                Column(
+                    modifier = Modifier
+                        .width(126.dp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Brush.verticalGradient(listOf(Color(0xFF262A32), Color(0xFF16191E))))
+                        .border(1.2.dp, Color(0xFF565E6B), RoundedCornerShape(10.dp))
+                        .padding(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("LUFS", fontFamily = MonoFontFamily, fontSize = 7.5.sp, color = Color(0xFF94A3B8))
+                        Text(lufsText, fontFamily = MonoFontFamily, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFF60A5FA))
+                        Text("PEAK $peakText dB", fontFamily = MonoFontFamily, fontSize = 7.5.sp, color = if (peakMax >= -0.3f) LedRecordRed else LedGreenSafe)
+                    }
                     DualLedLadderMeter(
                         peakDbL = meters.masterPeakL,
                         peakDbR = meters.masterPeakR,
                         stereo = true,
-                        segments = 16,
-                        modifier = Modifier.width(30.dp).height(88.dp)
+                        segments = 18,
+                        modifier = Modifier.width(34.dp).weight(1f).padding(vertical = 6.dp)
+                    )
+                    Text("OUT ${if (masterGainDb > 0) "+" else ""}${"%.1f".format(masterGainDb)} dB", fontFamily = MonoFontFamily, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    ProHorizontalSlider(
+                        value = masterGainDb,
+                        valueRange = -24f..6f,
+                        accentColor = Color(0xFF0A74DA),
+                        defaultValue = 0f,
+                        onValueChange = { daw.setMasterGainDb(it) }
                     )
                 }
-
-                // One-Tap Auto Master Analyzer Button + Streaming Presets
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Brush.horizontalGradient(listOf(Color(0xFFD99A1E), Color(0xFFF5C84C))))
-                            .clickable(enabled = !isAutoMastering) { daw.runAutoMaster(masterFx.targetLufs) }
-                            .padding(vertical = 9.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (isAutoMastering) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color(0xFF14110A))
-                        } else {
-                            Icon(Icons.Rounded.AutoAwesome, "Auto Master", tint = Color(0xFF14110A), modifier = Modifier.size(15.dp))
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            if (isAutoMastering) "ANALYZING..." else "AUTO MASTER (${"%.0f".format(masterFx.targetLufs)} LUFS)",
-                            fontFamily = MonoFontFamily,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF14110A)
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    listOf("Spotify -14", "YouTube -14", "Apple -16", "Club -9", "Podcast -16", "Warm Tape").forEach { preset ->
-                        CompactPill(preset.uppercase(), true, if (masterFx.masterPresetName == preset) targetGold else theme.textDim) {
-                            daw.applyMasterPreset(preset)
-                        }
-                    }
-                }
             }
 
-            // === 1B. Real-Time 32-Band FFT, Lissajous Goniometer & Phase Correlation ===
-            MasteringAnalyzerCard(meters = meters)
-
-            // === 2. Master EQ & Air Shelf ===
-            WavesRackUnitChassis(
-                title = "MASTER EQ & AIR",
-                subtitle = "LINEAR-FEEL TONAL BALANCE & HPF",
-                faceplateTop = Color(0xFF3E4856),
-                faceplateMid = Color(0xFF2B333E),
-                faceplateBottom = Color(0xFF1D232B),
-                bezelColor = Color(0xFF13171D),
-                titleColor = Color(0xFFEAF3FC),
-                accentColor = CyanStudio,
-                enabled = masterFx.eqEnabled && !masterFx.masterBypass,
-                onToggleEnabled = { daw.setMasterFx { it.copy(eqEnabled = !it.eqEnabled) } }
+            // Bottom Export Bar (opens dedicated Export/Render Window)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color(0xFFE6EAF0), Color(0xFFB4BCC7))))
+                    .border(0.8.dp, Color(0xFF5D6572))
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    RotaryKnob("HPF", masterFx.hpfHz, 20f..140f, "${masterFx.hpfHz.roundToInt()}Hz", { v -> daw.setMasterFx { it.copy(hpfHz = v, eqEnabled = true) } }, defaultValue = 30f, accentColor = LedAmberWarn, size = 56.dp, enabled = masterFx.eqEnabled)
-                    RotaryKnob("LOW", masterFx.lowDb, -9f..9f, "${"%.1f".format(masterFx.lowDb)}dB", { v -> daw.setMasterFx { it.copy(lowDb = v, eqEnabled = true) } }, defaultValue = 0f, accentColor = LedGreenSafe, size = 56.dp, bipolar = true, enabled = masterFx.eqEnabled)
-                    RotaryKnob("MID", masterFx.midDb, -9f..9f, "${"%.1f".format(masterFx.midDb)}dB", { v -> daw.setMasterFx { it.copy(midDb = v, eqEnabled = true) } }, defaultValue = 0f, accentColor = CyanStudio, size = 56.dp, bipolar = true, enabled = masterFx.eqEnabled)
-                    RotaryKnob("HIGH", masterFx.highDb, -9f..9f, "${"%.1f".format(masterFx.highDb)}dB", { v -> daw.setMasterFx { it.copy(highDb = v, eqEnabled = true) } }, defaultValue = 0f, accentColor = Color(0xFFC47BFF), size = 56.dp, bipolar = true, enabled = masterFx.eqEnabled)
-                    RotaryKnob("AIR", masterFx.airDb, -6f..8f, "${"%.1f".format(masterFx.airDb)}dB", { v -> daw.setMasterFx { it.copy(airDb = v, eqEnabled = true) } }, defaultValue = 0f, accentColor = targetGold, size = 56.dp, bipolar = true, enabled = masterFx.eqEnabled)
-                }
-            }
-
-            // === 3. Dynamics, Soothe Tamer, Tape Warmth & Stereo Width ===
-            WavesRackUnitChassis(
-                title = "GLUE • SOOTHE • TAPE • WIDTH",
-                subtitle = "MASTER BUS CHARACTER & SPATIAL STAGE",
-                faceplateTop = Color(0xFF4D473D),
-                faceplateMid = Color(0xFF363129),
-                faceplateBottom = Color(0xFF231F1A),
-                bezelColor = Color(0xFF14110E),
-                titleColor = Color(0xFFF6E8CE),
-                accentColor = targetGold,
-                enabled = !masterFx.masterBypass,
-                onToggleEnabled = { daw.setMasterFx { it.copy(masterBypass = !it.masterBypass) } }
-            ) {
-                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    CompactPill(if (masterFx.compEnabled) "GLUE ON" else "GLUE OFF", true, if (masterFx.compEnabled) LedGreenSafe else theme.textDim) { daw.setMasterFx { it.copy(compEnabled = !it.compEnabled) } }
-                    CompactPill(if (masterFx.sootheEnabled) "SOOTHE ON" else "SOOTHE OFF", true, if (masterFx.sootheEnabled) Color(0xFF42F0FF) else theme.textDim) { daw.setMasterFx { it.copy(sootheEnabled = !it.sootheEnabled) } }
-                    CompactPill(if (masterFx.tapeEnabled) "TAPE ON" else "TAPE OFF", true, if (masterFx.tapeEnabled) LedAmberWarn else theme.textDim) { daw.setMasterFx { it.copy(tapeEnabled = !it.tapeEnabled) } }
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    RotaryKnob("COMP TH", masterFx.compThresholdDb, -30f..-2f, "${masterFx.compThresholdDb.roundToInt()}dB", { v -> daw.setMasterFx { it.copy(compThresholdDb = v, compEnabled = true) } }, defaultValue = -14f, accentColor = LedGreenSafe, size = 60.dp, enabled = masterFx.compEnabled)
-                    RotaryKnob("SOOTHE", masterFx.sootheDepth, 0f..1f, "${(masterFx.sootheDepth * 100).roundToInt()}%", { v -> daw.setMasterFx { it.copy(sootheDepth = v, sootheEnabled = true) } }, defaultValue = 0.35f, accentColor = Color(0xFF42F0FF), size = 60.dp, enabled = masterFx.sootheEnabled)
-                    RotaryKnob("TAPE", masterFx.tapeDrive, 0f..1f, "${(masterFx.tapeDrive * 100).roundToInt()}%", { v -> daw.setMasterFx { it.copy(tapeDrive = v, tapeEnabled = true) } }, defaultValue = 0.25f, accentColor = LedAmberWarn, size = 60.dp, enabled = masterFx.tapeEnabled)
-                    RotaryKnob("WIDTH", masterFx.stereoWidth, 0f..2f, "${(masterFx.stereoWidth * 100).roundToInt()}%", { v -> daw.setMasterFx { it.copy(stereoWidth = v) } }, defaultValue = 1.0f, accentColor = Color(0xFFC47BFF), size = 60.dp)
-                }
-            }
-
-            // === 4. True-Peak Loudness Maximizer & Brickwall Limiter ===
-            WavesRackUnitChassis(
-                title = "TRUE-PEAK MAXIMIZER",
-                subtitle = "LOUDNESS DRIVE & BRICKWALL CEILING",
-                faceplateTop = Color(0xFFD6D0BE),
-                faceplateMid = Color(0xFFBAB4A2),
-                faceplateBottom = Color(0xFF9C9684),
-                bezelColor = Color(0xFF474338),
-                titleColor = Color(0xFF1A1812),
-                accentColor = LedRecordRed,
-                enabled = true,
-                onToggleEnabled = { daw.setMasterFx { it.copy(masterBypass = !it.masterBypass) } }
-            ) {
+                Text(
+                    text = "Tap any slot to insert Pro-Q, Pro-DS, Clarity AI, Tube-CL1B, Fresh Air, VintageVerb, H-Delay or MasterLevel",
+                    fontFamily = MonoFontFamily,
+                    fontSize = 7.8.sp,
+                    color = Color(0xFF28303B),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 10.dp)
+                )
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF181613))
-                        .border(1.dp, Color(0xFF666052), RoundedCornerShape(8.dp))
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(Brush.verticalGradient(listOf(Color(0xFF228EFF), Color(0xFF055EC2))))
+                        .border(1.dp, Color(0xFF70BAFF), RoundedCornerShape(7.dp))
+                        .clickable { showExportDialog = true }
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                        .testTag("master_open_export_btn"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    WavesVerticalRackFader("DRIVE", masterFx.limiterDriveDb, 0f..14f, "+${"%.1f".format(masterFx.limiterDriveDb)}dB", LedAmberWarn, 0f, { v -> daw.setMasterFx { it.copy(limiterDriveDb = v) } }, height = 122.dp)
-                    WavesVerticalRackFader("CEILING", masterFx.limiterCeilingDb, -6f..-0.1f, "${"%.1f".format(masterFx.limiterCeilingDb)}dB", LedRecordRed, -1.0f, { v -> daw.setMasterFx { it.copy(limiterCeilingDb = v) } }, height = 122.dp)
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("LIMIT GR", fontFamily = MonoFontFamily, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = LedAmberWarn)
-                        DualLedLadderMeter(peakDbL = (-meters.masterGrDb * 2.5f - 48f).coerceIn(-48f, 3f), peakDbR = (-meters.masterGrDb * 2.5f - 48f).coerceIn(-48f, 3f), stereo = false, segments = 16, modifier = Modifier.width(22.dp).height(122.dp))
-                    }
-                    WavesRockerSwitch("-1.0", "-0.3", masterFx.limiterCeilingDb >= -0.5f, LedRecordRed) { hot ->
-                        daw.setMasterFx { it.copy(limiterCeilingDb = if (hot) -0.3f else -1.0f) }
-                    }
+                    Icon(Icons.Rounded.Download, "Export", tint = Color.White, modifier = Modifier.size(15.dp))
+                    Text("EXPORT / RENDER", fontFamily = MonoFontFamily, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 }
             }
         }
+    }
 
-        // Bottom Master Export Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(theme.navBarBg)
-                .border(0.8.dp, theme.border)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(theme.accent)
-                    .clickable(enabled = !isExporting) { daw.bounceMixdown(ExportFormat.WAV, shareAfter = false) }
-                    .padding(vertical = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(if (isExporting) "RENDERING..." else "MASTER WAV", fontFamily = MonoFontFamily, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = theme.bgVoid)
+    val targetSlot = pickerSlotIndex
+    if (targetSlot != null) {
+        AePluginPickerDialog(
+            slotIndex = targetSlot,
+            lastUsed = lastUsed,
+            targetLabel = "Master Bus • Slot ${targetSlot + 1}",
+            onSelect = { type ->
+                daw.addPluginToMasterSlot(targetSlot, type, openFace = false)
+                val updated = daw.masterFx.value.masterSlotsArray().getOrNull(targetSlot)
+                pickerSlotIndex = null
+                focusedPluginId = updated?.id
+            },
+            onDismiss = { pickerSlotIndex = null }
+        )
+    }
+
+    if (showExportDialog) {
+        DawExportDialog(
+            defaultTitle = projectName,
+            trackCount = tracks.size,
+            durationMs = totalDurationMs,
+            isExporting = isExporting,
+            exportProgress = exportProgress,
+            onExportMaster = { title, settings, share ->
+                daw.bounceMixdownCustom(title, settings, share) { saved ->
+                    if (saved != null) showExportDialog = false
+                }
+            },
+            onExportStems = { daw.exportStems() },
+            onDismiss = { showExportDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun MasterBarPill(label: String, bg: Color, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(bg)
+            .border(0.8.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(5.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 5.dp)
+    ) {
+        Text(label, fontFamily = MonoFontFamily, fontSize = 7.8.sp, fontWeight = FontWeight.Bold, color = Color.White)
+    }
+}
+
+@Composable
+private fun MasterNodeCap(label: String) {
+    Box(
+        modifier = Modifier
+            .width(38.dp)
+            .fillMaxHeight(0.75f)
+            .clip(RoundedCornerShape(6.dp))
+            .background(Brush.verticalGradient(listOf(Color(0xFF333944), Color(0xFF1C2026))))
+            .border(1.2.dp, Color(0xFFC084FC), RoundedCornerShape(6.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, fontFamily = MonoFontFamily, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFFC084FC))
+    }
+}
+
+@Composable
+private fun MasterWire() {
+    Box(modifier = Modifier.width(8.dp).height(2.5.dp).background(Color(0xFFC084FC).copy(alpha = 0.85f)))
+}
+
+@Composable
+private fun MasterSlotCard(index: Int, plugin: DawFxPlugin?, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val accent = if (plugin != null) slideUpPluginAccent(plugin.type) else Color(0xFF474E5B)
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(7.dp))
+            .background(
+                if (plugin != null) Brush.verticalGradient(listOf(Color(0xFF2D323D), Color(0xFF1D2027)))
+                else Brush.verticalGradient(listOf(Color(0xFF1B1E24), Color(0xFF14161B)))
+            )
+            .border(if (plugin != null && plugin.enabled) 1.5.dp else 1.dp, if (plugin != null && plugin.enabled) accent else Color(0xFF3D4450), RoundedCornerShape(7.dp))
+            .clickable(onClick = onClick)
+            .padding(8.dp)
+            .testTag("master_fx_slot_$index"),
+        verticalArrangement = Arrangement.SpaceBetween,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("M${index + 1}", fontFamily = MonoFontFamily, fontSize = 7.5.sp, fontWeight = FontWeight.Bold, color = if (plugin != null) accent else Color(0xFF6B7280))
+            if (plugin != null) {
+                Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(if (plugin.enabled) LedGreenSafe else Color(0xFF555B66)))
             }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(Color(0xFF334155))
-                    .border(0.8.dp, CyanStudio.copy(alpha = 0.7f), RoundedCornerShape(7.dp))
-                    .clickable(enabled = !isExporting) { daw.exportStems() }
-                    .padding(vertical = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("STEMS WAV", fontFamily = MonoFontFamily, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = CyanStudio)
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(LedGreenSafe)
-                    .clickable(enabled = !isExporting) { daw.bounceMixdown(ExportFormat.MP3, shareAfter = true) }
-                    .padding(vertical = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("SHARE MP3", fontFamily = MonoFontFamily, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0A140C))
-            }
+        }
+        if (plugin != null) {
+            Text(plugin.type.shortCode, fontFamily = MonoFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = if (plugin.enabled) Color.White else Color(0xFF8B93A1), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (plugin.enabled) "OPEN" else "OFF", fontFamily = MonoFontFamily, fontSize = 7.sp, fontWeight = FontWeight.Bold, color = accent)
+        } else {
+            Icon(Icons.Rounded.Add, "Insert Master FX", tint = Color(0xFF6B7280), modifier = Modifier.size(22.dp))
+            Spacer(Modifier.height(1.dp))
         }
     }
 }

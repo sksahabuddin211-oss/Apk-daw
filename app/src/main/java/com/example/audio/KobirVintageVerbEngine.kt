@@ -38,10 +38,25 @@ class KobirVintageVerbEngine(private var sr: Double = 48000.0) {
     private val apIdxL = IntArray(4)
     private val apIdxR = IntArray(4)
 
-    // Vintage 1970s downsampling hold states
-    private var holdCounter = 0
-    private var holdL = 0.0
-    private var holdR = 0.0
+    // Pre-allocated FDN parameter arrays (ZERO heap allocations inside audio callback!)
+    private val lineGains = DoubleArray(numLines) { 0.8 }
+    private val targetLineLen = DoubleArray(numLines)
+    private val smoothLineLen = DoubleArray(numLines)
+    private var paramsInitialized = false
+    private var lastDecay = -1.0
+    private var lastSize = -1.0
+    private var lastAlgo: VintageVerbAlgo? = null
+
+    // Per-sample smooth parameter states (zero zipper noise / zero clicks)
+    private var smoothDryG = 0.707
+    private var smoothWetG = 0.707
+    private var smoothPreSmp = 0.0
+    private var smoothWidth = 1.0
+    private var smoothBypass = 1.0
+
+    // Vintage 1970s warm band-limited filter states (no harsh zero-order hold aliasing!)
+    private var v1970LpL = 0.0
+    private var v1970LpR = 0.0
 
     // EQ filters (Pre or Post)
     private val lowCutL = DoubleBiquad(); private val lowCutR = DoubleBiquad()
@@ -93,7 +108,11 @@ class KobirVintageVerbEngine(private var sr: Double = 48000.0) {
     }
 
     fun processBlock(l: FloatArray, r: FloatArray, count: Int, state: VintageVerbState) {
-        if (state.bypass || state.mix <= 0.01f) return
+        val targetBypass = if (state.bypass || state.mix <= 0.01f) 0.0 else 1.0
+        if (targetBypass == 0.0 && smoothBypass < 0.001) {
+            smoothBypass = 0.0
+            return
+        }
 
         val algo = state.algo
         val color = state.color
@@ -107,16 +126,16 @@ class KobirVintageVerbEngine(private var sr: Double = 48000.0) {
         }
 
         val mix = (state.mix.coerceIn(0f, 100f) / 100.0)
-        val dryG = kotlin.math.cos(mix * PI * 0.5)
-        val wetG = kotlin.math.sin(mix * PI * 0.5)
-        val preSmp = ((state.preDelayMs.coerceIn(0f, 500f) * 0.001) * sr).toInt().coerceIn(0, preBufL.size - 2)
+        val targetDryG = kotlin.math.cos(mix * PI * 0.5)
+        val targetWetG = kotlin.math.sin(mix * PI * 0.5)
+        val targetPreSmp = ((state.preDelayMs.coerceIn(0f, 500f) * 0.001) * sr).coerceIn(0.0, (preBufL.size - 4).toDouble())
         val decaySec = state.decaySec.toDouble().coerceIn(0.2, 70.0)
         val sizeFactor = ((0.35 + (state.sizePct / 100.0) * 0.95) * algo.sizeScale).coerceIn(0.30, 1.85)
         val earlyDiff = (state.earlyDiffPct / 100.0) * 0.68
         val lateDiff = (state.lateDiffPct / 100.0) * 0.62
         val modRate = (state.modRateHz.toDouble().coerceIn(0.01, 10.0)) * algo.modScale
         val modDepthSmp = (state.modDepthPct / 100.0) * (12.0 + algo.chaos * 18.0) * (sr / 44100.0)
-        val width = (state.stereoWidthPct.coerceIn(0f, 200f) / 100.0)
+        val targetWidth = (state.stereoWidthPct.coerceIn(0f, 200f) / 100.0)
         val scale = sr / 44100.0
 
         // Frequency-dependent damping coefficients
@@ -126,25 +145,40 @@ class KobirVintageVerbEngine(private var sr: Double = 48000.0) {
         val bassAlpha = (1.0 - exp(-2.0 * PI * state.bassFreqHz.toDouble().coerceIn(20.0, 2000.0) / sr)).coerceIn(0.01, 0.5)
         val bassBoost = state.bassMult.toDouble().coerceIn(0.25, 4.0)
         val attackMix = (state.attackPct / 100.0)
-
-        // Precompute exact FDN per-line feedback gains for target T60 decay time
-        val lineGains = DoubleArray(numLines)
-        val activeLen = IntArray(numLines)
         val lfoInc = 2.0 * PI * modRate / sr
-        for (k in 0 until numLines) {
-            val baseLen = (baseLengths[k] * scale * sizeFactor).toInt().coerceIn(64, fdnBufs[k].size - 48)
-            activeLen[k] = baseLen
-            val lineSec = baseLen / sr
-            val g = 10.0.pow(-3.0 * lineSec / decaySec).coerceIn(0.10, 0.992)
-            lineGains[k] = if (algo == VintageVerbAlgo.NONLINEAR) (g * 0.88) else g
+
+        // Recompute FDN gains ONLY when decay/size/algo actually change (zero pow() waste!)
+        if (abs(decaySec - lastDecay) > 0.005 || abs(sizeFactor - lastSize) > 0.002 || algo != lastAlgo) {
+            for (k in 0 until numLines) {
+                val baseLen = (baseLengths[k] * scale * sizeFactor).coerceIn(64.0, (fdnBufs[k].size - 48).toDouble())
+                targetLineLen[k] = baseLen
+                if (!paramsInitialized) smoothLineLen[k] = baseLen
+                val lineSec = baseLen / sr
+                val g = 10.0.pow(-3.0 * lineSec / decaySec).coerceIn(0.10, 0.992)
+                lineGains[k] = if (algo == VintageVerbAlgo.NONLINEAR) (g * 0.88) else g
+            }
+            lastDecay = decaySec; lastSize = sizeFactor; lastAlgo = algo
+        }
+        if (!paramsInitialized) {
+            smoothDryG = targetDryG; smoothWetG = targetWetG
+            smoothPreSmp = targetPreSmp; smoothWidth = targetWidth
+            smoothBypass = targetBypass
+            paramsInitialized = true
         }
 
-        val downsampleStep = color.downsample
+        val is1970s = color == VintageVerbColor.COLOR_1970S
+        val v1970Alpha = (1.0 - exp(-2.0 * PI * 6800.0 / sr)).coerceIn(0.1, 0.9)
         val isDirty = algo == VintageVerbAlgo.DIRTY_HALL || algo == VintageVerbAlgo.DIRTY_PLATE
 
         for (i in 0 until count) {
             val dryL = l[i].toDouble()
             val dryR = r[i].toDouble()
+
+            smoothDryG += (targetDryG - smoothDryG) * 0.002
+            smoothWetG += (targetWetG - smoothWetG) * 0.002
+            smoothPreSmp += (targetPreSmp - smoothPreSmp) * 0.001
+            smoothWidth += (targetWidth - smoothWidth) * 0.002
+            smoothBypass += (targetBypass - smoothBypass) * 0.004
 
             var inL = dryL
             var inR = dryR
@@ -153,12 +187,16 @@ class KobirVintageVerbEngine(private var sr: Double = 48000.0) {
                 inR = highCutR.process(lowCutR.process(inR))
             }
 
-            // Pre-delay ring buffer
+            // Smooth linearly interpolated pre-delay ring buffer (zero click when moving pre-delay!)
             preBufL[preIdx] = inL.toFloat()
             preBufR[preIdx] = inR.toFloat()
-            val rdPre = (preIdx - preSmp + preBufL.size) % preBufL.size
-            var pL = preBufL[rdPre].toDouble()
-            var pR = preBufR[rdPre].toDouble()
+            var rdPre = preIdx - smoothPreSmp
+            while (rdPre < 0.0) rdPre += preBufL.size
+            val pi0 = rdPre.toInt() % preBufL.size
+            val pi1 = (pi0 + 1) % preBufL.size
+            val pFrac = rdPre - rdPre.toInt()
+            var pL = preBufL[pi0] + (preBufL[pi1] - preBufL[pi0]) * pFrac
+            var pR = preBufR[pi0] + (preBufR[pi1] - preBufR[pi0]) * pFrac
             preIdx = (preIdx + 1) % preBufL.size
 
             // Early reflection diffusion (2 all-pass stages)
@@ -175,7 +213,8 @@ class KobirVintageVerbEngine(private var sr: Double = 48000.0) {
                 val ph = lfoPhase[k] + lfoInc * (1.0 + k * 0.11 + algo.chaos * 0.35)
                 lfoPhase[k] = if (ph > 2.0 * PI) ph - 2.0 * PI else ph
                 val modOffset = sin(ph) * modDepthSmp
-                val delayF = (activeLen[k] + modOffset).coerceIn(32.0, sz - 4.0)
+                smoothLineLen[k] += (targetLineLen[k] - smoothLineLen[k]) * 0.0008
+                val delayF = (smoothLineLen[k] + modOffset).coerceIn(32.0, sz - 4.0)
                 val readPos = fdnIdx[k] - delayF
                 var rp = readPos
                 while (rp < 0.0) rp += sz
@@ -217,13 +256,12 @@ class KobirVintageVerbEngine(private var sr: Double = 48000.0) {
             wR = processAllPass(apBufR[2], apIdxR, 2, wR, lateDiff)
             wR = processAllPass(apBufR[3], apIdxR, 3, wR, lateDiff * 0.8)
 
-            // 1970s Vintage sample-rate color emulation
-            if (downsampleStep > 1) {
-                if (holdCounter % downsampleStep == 0) {
-                    holdL = wL; holdR = wR
-                }
-                holdCounter++
-                wL = holdL; wR = holdR
+            // Smooth 1970s vintage dark-bandwidth warmth (zero harsh digital aliasing crackles!)
+            if (is1970s) {
+                v1970LpL += v1970Alpha * (wL - v1970LpL)
+                v1970LpR += v1970Alpha * (wR - v1970LpR)
+                wL = tanh(v1970LpL * 1.15) / 1.12
+                wR = tanh(v1970LpR * 1.15) / 1.12
             }
 
             if (!state.preEq) {
@@ -233,12 +271,14 @@ class KobirVintageVerbEngine(private var sr: Double = 48000.0) {
 
             // Stereo width M/S matrix (0..200%)
             val mid = (wL + wR) * 0.5
-            val side = (wL - wR) * 0.5 * width
+            val side = (wL - wR) * 0.5 * smoothWidth
             wL = mid + side
             wR = mid - side
 
-            val outL = dryL * dryG + wL * wetG
-            val outR = dryR * dryG + wR * wetG
+            val wetOutL = dryL * smoothDryG + wL * smoothWetG
+            val wetOutR = dryR * smoothDryG + wR * smoothWetG
+            val outL = dryL * (1.0 - smoothBypass) + wetOutL * smoothBypass
+            val outR = dryR * (1.0 - smoothBypass) + wetOutR * smoothBypass
             l[i] = if (outL.isFinite()) outL.toFloat().coerceIn(-1.4f, 1.4f) else 0f
             r[i] = if (outR.isFinite()) outR.toFloat().coerceIn(-1.4f, 1.4f) else 0f
         }

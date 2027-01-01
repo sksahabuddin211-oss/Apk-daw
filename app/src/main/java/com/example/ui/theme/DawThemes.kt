@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * Default: authentic Logic Pro matte charcoal & electric blue workstation palette.
  */
 enum class DawThemeMode(val label: String, val shortBadge: String) {
+    BRUSHED_SILVER("Silver Studio", "SILVER"),
     LOGIC_PRO("Logic Pro", "LOGIC"),
     OLED_PROQ("OLED Pro-Q", "OLED"),
     ABLETON_EMBER("Ableton Ember", "EMBER"),
@@ -42,7 +43,40 @@ data class DawThemePalette(
     val meterWarn: Color,
     val meterClip: Color,
     val navBarBg: Color,
-    val timelineLaneAlt: Color
+    val timelineLaneAlt: Color,
+    val isLightChrome: Boolean = false
+)
+
+/**
+ * Brushed Silver Aluminum Hardware Theme matching the user's exact reference screenshots:
+ * - Anodized brushed-silver chrome top/bottom bars, track headers, and mixer strips
+ * - Dark charcoal recessed LCD displays, transport buttons, AUX REV (purple), and AUX DLY (blue)
+ * - Electric blue active clips with crisp white waveforms and tactile hardware buttons
+ */
+val BrushedSilverPalette = DawThemePalette(
+    mode = DawThemeMode.BRUSHED_SILVER,
+    bgVoid = Color(0xFF1A1E24),
+    bgCharcoal = Color(0xFF565B63),
+    rackWell = Color(0xFF181C22),
+    panelDark = Color(0xFFB4BAC2),
+    panelMid = Color(0xFFC8CDD4),
+    panelLight = Color(0xFFDCE0E6),
+    headerTop = Color(0xFFE4E7EC),
+    headerBottom = Color(0xFFA6ADB7),
+    border = Color(0xFF6B727E),
+    borderSoft = Color(0xFF9098A4),
+    textBright = Color(0xFF12161C),
+    textMid = Color(0xFF28303B),
+    textDim = Color(0xFF505966),
+    accent = Color(0xFF0A74DA),
+    accentSoft = Color(0xFF56ADFF),
+    accentDim = Color(0xFFD4E6FA),
+    meterGood = Color(0xFF26C948),
+    meterWarn = Color(0xFFF5B700),
+    meterClip = Color(0xFFE53935),
+    navBarBg = Color(0xFFC0C5CD),
+    timelineLaneAlt = Color(0xFFB5BAC1),
+    isLightChrome = true
 )
 
 /**
@@ -246,6 +280,7 @@ val UadAmberPalette = DawThemePalette(
 )
 
 fun paletteForTheme(mode: DawThemeMode): DawThemePalette = when (mode) {
+    DawThemeMode.BRUSHED_SILVER -> BrushedSilverPalette
     DawThemeMode.LOGIC_PRO -> LogicProPalette
     DawThemeMode.OLED_PROQ -> OledProQPalette
     DawThemeMode.ABLETON_EMBER -> AbletonEmberPalette
@@ -255,13 +290,13 @@ fun paletteForTheme(mode: DawThemeMode): DawThemePalette = when (mode) {
     DawThemeMode.NEVE_PLATINUM -> NevePlatinumPalette
 }
 
-val LocalDawTheme = compositionLocalOf { LogicProPalette }
+val LocalDawTheme = compositionLocalOf { BrushedSilverPalette }
 
 /**
  * Global DAW theme switcher so Timeline, Mixer, FX Channel, Mastering, and App Shell stay in sync instantly.
  */
 object DawThemeStore {
-    private val _mode = MutableStateFlow(DawThemeMode.LOGIC_PRO)
+    private val _mode = MutableStateFlow(DawThemeMode.BRUSHED_SILVER)
     val mode: StateFlow<DawThemeMode> = _mode.asStateFlow()
 
     fun setTheme(mode: DawThemeMode) {

@@ -119,8 +119,88 @@ class MultitrackDawController(
     private val _isExporting = MutableStateFlow(false)
     val isExporting: StateFlow<Boolean> = _isExporting.asStateFlow()
 
+    private val _exportProgress = MutableStateFlow(0f)
+    val exportProgress: StateFlow<Float> = _exportProgress.asStateFlow()
+
+    private val _currentProjectId = MutableStateFlow<String?>(null)
+    val currentProjectId: StateFlow<String?> = _currentProjectId.asStateFlow()
+
+    private val _currentProjectName = MutableStateFlow("Untitled Project")
+    val currentProjectName: StateFlow<String> = _currentProjectName.asStateFlow()
+
+    private val _lastAutoSaveLabel = MutableStateFlow("Ready")
+    val lastAutoSaveLabel: StateFlow<String> = _lastAutoSaveLabel.asStateFlow()
+
+    private val _saveRevision = MutableStateFlow(0L)
+    val saveRevision: StateFlow<Long> = _saveRevision.asStateFlow()
+
     private val _isAutoMastering = MutableStateFlow(false)
     val isAutoMastering: StateFlow<Boolean> = _isAutoMastering.asStateFlow()
+
+    private fun markDirty() {
+        _saveRevision.value = _saveRevision.value + 1L
+    }
+
+    fun setProjectMeta(id: String?, name: String) {
+        _currentProjectId.value = id
+        _currentProjectName.value = name.trim().ifEmpty { "Untitled Project" }
+    }
+
+    fun setAutoSaveStatus(label: String) {
+        _lastAutoSaveLabel.value = label
+    }
+
+    fun peekNextIds(): IntArray = intArrayOf(nextTrackId, nextBusId, nextClipId, nextPluginId)
+
+    fun restoreProjectState(
+        id: String,
+        name: String,
+        tracks: List<DawTrack>,
+        buses: List<DawBus>,
+        masterGainDb: Float,
+        masterFx: DawMasterFx,
+        bpm: Float,
+        loopStartMs: Long,
+        loopEndMs: Long,
+        loopEnabled: Boolean,
+        nextIds: IntArray
+    ) {
+        engine.stop()
+        hasSeededOnce = true
+        _currentProjectId.value = id
+        _currentProjectName.value = name
+        if (nextIds.size >= 4) {
+            nextTrackId = max(nextIds[0], (tracks.maxOfOrNull { it.id } ?: 0) + 1)
+            nextBusId = max(nextIds[1], (buses.maxOfOrNull { it.id } ?: 0) + 1)
+            nextClipId = max(nextIds[2], (tracks.flatMap { it.clips }.maxOfOrNull { it.id } ?: 0) + 1)
+            val maxPlugin = max(
+                tracks.flatMap { it.fxPlugins }.maxOfOrNull { it.id } ?: 0,
+                max(
+                    buses.flatMap { it.fxPlugins }.maxOfOrNull { it.id } ?: 0,
+                    masterFx.masterPlugins.maxOfOrNull { it.id } ?: 0
+                )
+            )
+            nextPluginId = max(nextIds[3], maxPlugin + 1)
+        }
+        _buses.value = buses
+        engine.updateBuses(buses)
+        _tracks.value = tracks
+        engine.updateTracks(tracks)
+        _masterGainDb.value = masterGainDb
+        engine.setMasterGainDb(masterGainDb)
+        _masterFx.value = masterFx
+        engine.setMasterFx(masterFx)
+        _bpm.value = bpm
+        engine.setBpm(bpm)
+        _loopStartMs.value = loopStartMs
+        _loopEndMs.value = loopEndMs
+        _loopEnabled.value = loopEnabled
+        engine.setLoopRange(loopStartMs, loopEndMs, loopEnabled)
+        _selectedTrackId.value = tracks.firstOrNull()?.id
+        _selectedClipId.value = tracks.firstOrNull()?.clips?.firstOrNull()?.id
+        undoStack.clear(); redoStack.clear()
+        _undoCount.value = 0; _redoCount.value = 0
+    }
 
     private val _clipboard = MutableStateFlow<DawClip?>(null)
     val clipboard: StateFlow<DawClip?> = _clipboard.asStateFlow()
@@ -262,6 +342,7 @@ class MultitrackDawController(
         if (recordUndo) pushUndo()
         _tracks.value = next
         engine.updateTracks(next)
+        markDirty()
     }
 
     fun undo() {
@@ -296,18 +377,21 @@ class MultitrackDawController(
         val safe = db.coerceIn(-24f, 6f)
         _masterGainDb.value = safe
         engine.setMasterGainDb(safe)
+        markDirty()
     }
 
     fun setMasterFx(transform: (DawMasterFx) -> DawMasterFx) {
         val next = transform(_masterFx.value)
         _masterFx.value = next
         engine.setMasterFx(next)
+        markDirty()
     }
 
     fun setBpm(bpm: Float) {
         val safe = bpm.coerceIn(50f, 220f)
         _bpm.value = safe
         engine.setBpm(safe)
+        markDirty()
     }
 
     fun tapTempo() {
@@ -681,10 +765,49 @@ class MultitrackDawController(
         onToast("Loaded ${preset.label} chain (${list.size} plugins)")
     }
 
+    // --- Custom 10-Slot Master Bus Flagship Plugin Chain ---
+    fun addPluginToMasterSlot(slotIndex: Int, type: DawPluginType, openFace: Boolean = true) {
+        val safeSlot = slotIndex.coerceIn(0, MAX_FX_SLOTS - 1)
+        val pId = nextPluginId++
+        val plugin = DawFxPlugin(id = pId, type = type, enabled = true, slotIndex = safeSlot)
+        setMasterFx { mf ->
+            val current = mf.masterSlotsArray().toMutableList()
+            current[safeSlot] = plugin
+            val ordered = current.mapIndexedNotNull { idx, item -> item?.copy(slotIndex = idx) }
+            mf.copy(masterPlugins = ordered)
+        }
+        val history = (_lastUsedPlugins.value.filterNot { it == type }).toMutableList()
+        history.add(0, type)
+        _lastUsedPlugins.value = history.take(10)
+        if (openFace) _focusedPluginId.value = pId
+        onToast("Master S${safeSlot + 1}: ${type.displayName}")
+    }
+
+    fun toggleMasterPluginEnabled(pluginId: Int) {
+        setMasterFx { mf ->
+            mf.copy(masterPlugins = mf.masterPlugins.map { if (it.id == pluginId) it.copy(enabled = !it.enabled) else it })
+        }
+    }
+
+    fun removePluginFromMaster(pluginId: Int) {
+        if (_focusedPluginId.value == pluginId) _focusedPluginId.value = null
+        setMasterFx { mf ->
+            mf.copy(masterPlugins = mf.masterPlugins.filterNot { it.id == pluginId })
+        }
+        onToast("Master plugin removed")
+    }
+
+    fun clearMasterPlugins() {
+        _focusedPluginId.value = null
+        setMasterFx { mf -> mf.copy(masterPlugins = emptyList()) }
+        onToast("Master plugin chain cleared")
+    }
+
     // --- Custom User Buses & Flexible Track-to-Bus Routing ---
     private fun commitBuses(next: List<DawBus>) {
         _buses.value = next
         engine.updateBuses(next)
+        markDirty()
     }
 
     fun selectBus(busId: Int?) {
@@ -1295,43 +1418,63 @@ class MultitrackDawController(
 
     // --- Export / Bounce Multitrack Session ---
     fun bounceMixdown(format: ExportFormat, shareAfter: Boolean) {
+        val stamp = SimpleDateFormat("MMM d HH:mm", Locale.US).format(Date())
+        bounceMixdownCustom(
+            title = "Kobir DAW $stamp",
+            settings = ExportSettings(format, 48000, BitDepth.PCM_24, ChannelMode.STEREO, 256, false),
+            shareAfter = shareAfter
+        )
+    }
+
+    fun bounceMixdownCustom(
+        title: String,
+        settings: ExportSettings,
+        shareAfter: Boolean,
+        onComplete: ((String?) -> Unit)? = null
+    ) {
         val current = _tracks.value
         if (current.flatMap { it.clips }.isEmpty()) {
             onToast("Add at least one audio clip first")
+            onComplete?.invoke(null)
             return
         }
         if (_isExporting.value) return
         _isExporting.value = true
+        _exportProgress.value = 0.15f
         engine.pause()
+        val safeTitle = title.trim().ifEmpty { "Kobir DAW Export" }
         scope.launch {
             try {
+                _exportProgress.value = 0.35f
                 val (stereo, exportRes) = withContext(Dispatchers.IO) {
                     val mixed = MultitrackDawEngine.renderMixdown(
                         tracks = current,
                         masterGainDb = _masterGainDb.value,
-                        targetSampleRate = 48000,
+                        targetSampleRate = settings.sampleRate,
                         masterFx = _masterFx.value,
                         bpm = _bpm.value,
                         buses = _buses.value
                     )
-                    val stamp = SimpleDateFormat("MMM d HH:mm", Locale.US).format(Date())
-                    val cfg = ExportSettings(format, 48000, BitDepth.PCM_24, ChannelMode.STEREO, 256, false)
-                    val res = ExportManager.exportAudio(appContext, mixed, "Kobir DAW $stamp", cfg)
+                    val res = ExportManager.exportAudio(appContext, mixed, safeTitle, settings)
                     mixed to res
                 }
-                val stamp = SimpleDateFormat("MMM d HH:mm", Locale.US).format(Date())
+                _exportProgress.value = 0.85f
                 val dir = File(appContext.filesDir, "recordings").apply { mkdirs() }
                 val file = File(dir, "kobir_daw_${System.currentTimeMillis()}.wav")
                 withContext(Dispatchers.IO) { WavCodec.writeWav(file, stereo, BitDepth.PCM_16) }
-                onSaveMasterTake("DAW Mix $stamp", file, stereo)
-                onToast("Exported ${format.label} (${exportRes.sizeBytes / 1024} KB)")
+                onSaveMasterTake(safeTitle, file, stereo)
+                _exportProgress.value = 1f
+                onToast("Exported ${settings.format.label} (${exportRes.sizeBytes / 1024} KB)")
+                onComplete?.invoke(exportRes.savedLocationLabel)
                 if (shareAfter) {
-                    ExportManager.shareExport(appContext, exportRes.shareUri, format.mimeType, "Kobir Studio DAW Mix")
+                    ExportManager.shareExport(appContext, exportRes.shareUri, settings.format.mimeType, safeTitle)
                 }
             } catch (e: Exception) {
                 onToast("Export failed: ${e.localizedMessage ?: "error"}")
+                onComplete?.invoke(null)
             } finally {
                 _isExporting.value = false
+                _exportProgress.value = 0f
             }
         }
     }

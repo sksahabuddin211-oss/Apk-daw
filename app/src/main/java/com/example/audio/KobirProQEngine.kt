@@ -219,10 +219,12 @@ class KobirProQEngine(sampleRate: Double = 48000.0) {
                 val frac = (over / 18.0).coerceIn(0.0, 1.0)
                 val rangeMag = if (abs(b.dynRangeDb) > 0.1f) abs(b.dynRangeDb).toDouble() else 4.0
                 val targetDelta = if (b.dynUpward) rangeMag * frac else -rangeMag * frac
-                val nextDelta = dynDeltaDb[i] + (targetDelta - dynDeltaDb[i]) * 0.35
-                dynDeltaDb[i] = nextDelta.toFloat()
-                if (nextDelta < worstGr) worstGr = nextDelta.toFloat()
-                updateBandCoeffs(i, nextDelta, naturalPhase)
+                val nextDelta = dynDeltaDb[i] + (targetDelta - dynDeltaDb[i]) * 0.14
+                if (abs(nextDelta - dynDeltaDb[i]) > 0.04) {
+                    dynDeltaDb[i] = nextDelta.toFloat()
+                    updateBandCoeffs(i, nextDelta, naturalPhase)
+                }
+                if (dynDeltaDb[i] < worstGr) worstGr = dynDeltaDb[i]
             } else if (abs(dynDeltaDb[i]) > 0.01f) {
                 dynDeltaDb[i] = 0f
                 updateBandCoeffs(i, 0.0, naturalPhase)

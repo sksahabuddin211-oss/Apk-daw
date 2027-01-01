@@ -367,4 +367,36 @@ class AudioEngineUnitTest {
             assertTrue("Plugin ${type.name} must transform audio", diff / dryOut.samples.size > 0.0005)
         }
     }
+
+    @Test
+    fun customMasterBusPluginChainTransformsAudioCleanly() {
+        val sr = 48000
+        val src = makeSineWav(sampleRate = sr, durationSec = 0.5f, freqHz = 440f)
+        val dryTrack = DawTrack(
+            id = 1,
+            name = "Lead",
+            clips = listOf(DawClip(id = 1, name = "Take", wav = src, peaks = emptyList()))
+        )
+        val dryOut = MultitrackDawEngine.renderMixdown(listOf(dryTrack), masterGainDb = 0f, targetSampleRate = sr)
+
+        val masterChain = listOf(
+            DawFxPlugin(id = 501, type = DawPluginType.KOBIR_PRO_Q, enabled = true, slotIndex = 0, mix = 1f),
+            DawFxPlugin(id = 502, type = DawPluginType.KOBIR_TUBE_CL1B, enabled = true, slotIndex = 1, mix = 0.8f),
+            DawFxPlugin(id = 503, type = DawPluginType.KOBIR_FRESH_AIR, enabled = true, slotIndex = 2, mix = 0.7f),
+            DawFxPlugin(id = 504, type = DawPluginType.KOBIR_MASTER_LEVEL, enabled = true, slotIndex = 9, mix = 1f)
+        )
+        val masterOut = MultitrackDawEngine.renderMixdown(
+            tracks = listOf(dryTrack),
+            masterGainDb = 0f,
+            targetSampleRate = sr,
+            masterFx = DawMasterFx(masterPlugins = masterChain),
+            bpm = 120f
+        )
+        assertEquals(2, masterOut.channels)
+        assertTrue("Master chain must output finite clamped audio", masterOut.samples.all { it.isFinite() && abs(it) <= 1f })
+        assertTrue("Master chain must output audible signal", masterOut.peakAmplitude() > 0.1f)
+        var diff = 0.0
+        for (i in dryOut.samples.indices) diff += abs(masterOut.samples[i] - dryOut.samples[i])
+        assertTrue("Custom Master chain must transform audio", diff / dryOut.samples.size > 0.001)
+    }
 }

@@ -185,6 +185,8 @@ object KobirProQStore {
 
     fun stateFlow(pluginId: Int): StateFlow<ProQState> = getOrCreateFlow(pluginId).asStateFlow()
     fun currentState(pluginId: Int): ProQState = getOrCreateFlow(pluginId).value
+    fun snapshotAll(): Map<Int, ProQState> = states.mapValues { it.value.value }
+    fun restoreState(pluginId: Int, state: ProQState) { getOrCreateFlow(pluginId).value = state }
     fun isSlotBFlow(pluginId: Int): StateFlow<Boolean> = activeSlotIsB.getOrPut(pluginId) { MutableStateFlow(false) }.asStateFlow()
     fun spectrumFor(pluginId: Int): ProQSpectrumEngine = spectrumEngines.getOrPut(pluginId) { ProQSpectrumEngine() }
 

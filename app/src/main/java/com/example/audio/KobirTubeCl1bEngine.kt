@@ -25,6 +25,12 @@ class KobirTubeCl1bEngine(private var sr: Double = 48000.0) {
     private var optoSlowR = 0.0
     private var smoothGainL = 1.0
     private var smoothGainR = 1.0
+    private var targetGainL = 1.0
+    private var targetGainR = 1.0
+    private var smoothMakeup = 1.0
+    private var smoothMix = 1.0
+    private var smoothBypass = 1.0
+    private var paramsInit = false
     private var rngSeed = 0x13579BDF
 
     // UI VU Telemetry
@@ -53,7 +59,9 @@ class KobirTubeCl1bEngine(private var sr: Double = 48000.0) {
     }
 
     fun processBlock(l: FloatArray, r: FloatArray, count: Int, state: TubeCl1bState): Float {
-        if (state.bypass) {
+        val targetBypass = if (state.bypass) 0.0 else 1.0
+        if (targetBypass == 0.0 && smoothBypass < 0.001) {
+            smoothBypass = 0.0
             vuCompDb = 0f
             return 0f
         }
@@ -65,12 +73,19 @@ class KobirTubeCl1bEngine(private var sr: Double = 48000.0) {
         }
 
         val inGain = Math.pow(10.0, state.inputGainDb.coerceIn(-24f, 24f) / 20.0)
-        val makeupGain = Math.pow(10.0, (state.gainDb.coerceIn(0f, 30f) + state.outputGainDb.coerceIn(-24f, 24f)) / 20.0)
+        val targetMakeup = Math.pow(10.0, (state.gainDb.coerceIn(0f, 30f) + state.outputGainDb.coerceIn(-24f, 24f)) / 20.0)
         val ratio = state.ratio.toDouble().coerceIn(2.0, 10.0)
         val threshDb = state.thresholdDb.toDouble().coerceIn(-40.0, 20.0)
         val kneeDb = 7.5
         val link = state.stereoLink.toDouble().coerceIn(0.0, 1.0)
-        val mix = state.dryWet.toDouble().coerceIn(0.0, 1.0)
+        val targetMix = state.dryWet.toDouble().coerceIn(0.0, 1.0)
+
+        if (!paramsInit) {
+            smoothMakeup = targetMakeup
+            smoothMix = targetMix
+            smoothBypass = targetBypass
+            paramsInit = true
+        }
 
         val (attSec, relSec) = when (state.arMode) {
             Cl1bArMode.FIXED -> 0.001 to 0.050
@@ -80,7 +95,10 @@ class KobirTubeCl1bEngine(private var sr: Double = 48000.0) {
         val attCoef = exp(-1.0 / (attSec * sr))
         val relFastCoef = exp(-1.0 / (0.055 * sr))
         val relSlowCoef = exp(-1.0 / (relSec * sr))
-        val smCoef = exp(-1.0 / (0.0012 * sr))
+        val smCoef = exp(-1.0 / (0.0022 * sr))
+        val slope = 1.0 - 1.0 / ratio
+        val invTwoKnee = 1.0 / (2.0 * kneeDb)
+        val halfKnee = kneeDb * 0.5
 
         var blockInPk = 0f
         var blockOutPk = 0f
@@ -110,35 +128,40 @@ class KobirTubeCl1bEngine(private var sr: Double = 48000.0) {
             optoFastR = if (detR > optoFastR) attCoef * optoFastR + (1.0 - attCoef) * detR else relFastCoef * optoFastR + (1.0 - relFastCoef) * detR
             optoSlowR = if (detR > optoSlowR) attCoef * optoSlowR + (1.0 - attCoef) * detR else relSlowCoef * optoSlowR + (1.0 - relSlowCoef) * detR
 
-            val blendL = if (state.arMode == Cl1bArMode.FIX_MAN) optoFastL * 0.55 + optoSlowL * 0.45 else optoSlowL
-            val blendR = if (state.arMode == Cl1bArMode.FIX_MAN) optoFastR * 0.55 + optoSlowR * 0.45 else optoSlowR
-            val maxEnv = max(blendL, blendR)
-            val eL = blendL * (1.0 - link) + maxEnv * link
-            val eR = blendR * (1.0 - link) + maxEnv * link
+            // Compute log10/pow gain curve at 6 kHz control rate (every 8 samples) -> 8x lower CPU, zero zipper!
+            if ((i and 7) == 0) {
+                val blendL = if (state.arMode == Cl1bArMode.FIX_MAN) optoFastL * 0.55 + optoSlowL * 0.45 else optoSlowL
+                val blendR = if (state.arMode == Cl1bArMode.FIX_MAN) optoFastR * 0.55 + optoSlowR * 0.45 else optoSlowR
+                val maxEnv = max(blendL, blendR)
+                val eL = blendL * (1.0 - link) + maxEnv * link
+                val eR = blendR * (1.0 - link) + maxEnv * link
 
-            fun compGainDb(env: Double): Double {
-                val lv = 20.0 * log10(max(env, 1e-6))
-                val over = lv - threshDb
-                return when {
-                    over <= -kneeDb * 0.5 -> 0.0
-                    over < kneeDb * 0.5 -> {
-                        val x = over + kneeDb * 0.5
-                        -((x * x) / (2.0 * kneeDb)) * (1.0 - 1.0 / ratio)
-                    }
-                    else -> -over * (1.0 - 1.0 / ratio)
+                val overL = 20.0 * log10(max(eL, 1e-6)) - threshDb
+                val grDbL = when {
+                    overL <= -halfKnee -> 0.0
+                    overL < halfKnee -> { val x = overL + halfKnee; -(x * x * invTwoKnee) * slope }
+                    else -> -overL * slope
                 }
+                val overR = 20.0 * log10(max(eR, 1e-6)) - threshDb
+                val grDbR = when {
+                    overR <= -halfKnee -> 0.0
+                    overR < halfKnee -> { val x = overR + halfKnee; -(x * x * invTwoKnee) * slope }
+                    else -> -overR * slope
+                }
+                val grMin = min(grDbL, grDbR)
+                if (grMin < worstGrDb) worstGrDb = grMin
+                targetGainL = Math.pow(10.0, grDbL / 20.0)
+                targetGainR = Math.pow(10.0, grDbR / 20.0)
             }
 
-            val grDbL = compGainDb(eL)
-            val grDbR = compGainDb(eR)
-            val grMin = min(grDbL, grDbR)
-            if (grMin < worstGrDb) worstGrDb = grMin
+            smoothGainL = smCoef * smoothGainL + (1.0 - smCoef) * targetGainL
+            smoothGainR = smCoef * smoothGainR + (1.0 - smCoef) * targetGainR
+            smoothMakeup += (targetMakeup - smoothMakeup) * 0.003
+            smoothMix += (targetMix - smoothMix) * 0.003
+            smoothBypass += (targetBypass - smoothBypass) * 0.005
 
-            smoothGainL = smCoef * smoothGainL + (1.0 - smCoef) * Math.pow(10.0, grDbL / 20.0)
-            smoothGainR = smCoef * smoothGainR + (1.0 - smCoef) * Math.pow(10.0, grDbR / 20.0)
-
-            var wetL = rawL * smoothGainL * makeupGain
-            var wetR = rawR * smoothGainR * makeupGain
+            var wetL = rawL * smoothGainL * smoothMakeup
+            var wetR = rawR * smoothGainR * smoothMakeup
             if (!state.saturationBypass && state.tubeDrive > 0.01f) {
                 wetL = tubeSaturate(wetL, state.tubeDrive.toDouble(), state.tubeEven.toDouble(), state.tubeOdd.toDouble())
                 wetR = tubeSaturate(wetR, state.tubeDrive.toDouble(), state.tubeEven.toDouble(), state.tubeOdd.toDouble())
@@ -149,8 +172,9 @@ class KobirTubeCl1bEngine(private var sr: Double = 48000.0) {
                 wetR += nextNoise() * nAmp
             }
 
-            val oL = rawL * (1.0 - mix) + wetL * mix
-            val oR = rawR * (1.0 - mix) + wetR * mix
+            val bm = smoothMix * smoothBypass
+            val oL = rawL * (1.0 - bm) + wetL * bm
+            val oR = rawR * (1.0 - bm) + wetR * bm
             val fL = if (oL.isFinite()) oL.toFloat().coerceIn(-1.2f, 1.2f) else 0f
             val fR = if (oR.isFinite()) oR.toFloat().coerceIn(-1.2f, 1.2f) else 0f
             l[i] = fL; r[i] = fR

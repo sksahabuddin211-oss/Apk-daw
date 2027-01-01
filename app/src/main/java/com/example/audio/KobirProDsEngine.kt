@@ -40,6 +40,10 @@ class KobirProDsEngine(private var sr: Double = 48000.0) {
     private var rmsR = 0.0
     private var smoothGrL = 1.0
     private var smoothGrR = 1.0
+    private var smoothInGain = 1.0
+    private var smoothOutGain = 1.0
+    private var smoothBypass = 1.0
+    private var paramsInit = false
 
     // Live UI Telemetry (written safely as floats — no allocations!)
     @Volatile var meterInDb: Float = -60f
@@ -83,7 +87,9 @@ class KobirProDsEngine(private var sr: Double = 48000.0) {
     }
 
     fun processBlock(l: FloatArray, r: FloatArray, count: Int, state: ProDsState): Float {
-        if (state.bypass) {
+        val targetBypass = if (state.bypass) 0.0 else 1.0
+        if (targetBypass == 0.0 && smoothBypass < 0.001) {
+            smoothBypass = 0.0
             meterGrDb = 0f
             return 0f
         }
@@ -91,8 +97,14 @@ class KobirProDsEngine(private var sr: Double = 48000.0) {
         val lpHz = state.lpFreqHz.toDouble().coerceIn(hpHz + 400.0, (sr * 0.46).coerceAtLeast(hpHz + 400.0))
         updateFilters(hpHz, lpHz)
 
-        val inGain = Math.pow(10.0, state.inputGainDb.coerceIn(-24f, 24f) / 20.0)
-        val outGain = Math.pow(10.0, state.outputGainDb.coerceIn(-24f, 24f) / 20.0)
+        val targetInGain = Math.pow(10.0, state.inputGainDb.coerceIn(-24f, 24f) / 20.0)
+        val targetOutGain = Math.pow(10.0, state.outputGainDb.coerceIn(-24f, 24f) / 20.0)
+        if (!paramsInit) {
+            smoothInGain = targetInGain
+            smoothOutGain = targetOutGain
+            smoothBypass = targetBypass
+            paramsInit = true
+        }
         val threshLin = Math.pow(10.0, state.thresholdDb.coerceIn(-60f, 0f) / 20.0)
         val minGain = Math.pow(10.0, -state.rangeDb.coerceIn(0f, 24f) / 20.0)
         val link = state.stereoLink.toDouble().coerceIn(0.0, 1.0)
@@ -100,12 +112,12 @@ class KobirProDsEngine(private var sr: Double = 48000.0) {
 
         val isSingleVocal = state.detectMode == ProDsDetectMode.SINGLE_VOCAL
         val isSplit = state.bandMode == ProDsBandMode.SPLIT_BAND
-        val attMs = if (isSingleVocal) 0.0008 else 0.0018
-        val relMs = if (isSingleVocal) 0.036 else 0.065
+        val attMs = if (isSingleVocal) 0.0012 else 0.0022
+        val relMs = if (isSingleVocal) 0.042 else 0.070
         val attCoef = exp(-1.0 / (attMs * sr))
         val relCoef = exp(-1.0 / (relMs * sr))
         val rmsCoef = exp(-1.0 / (0.018 * sr))
-        val grSmooth = exp(-1.0 / (0.0015 * sr))
+        val grSmooth = exp(-1.0 / (0.0022 * sr))
         val ovsBoost = when (state.oversampling) { 4 -> 1.06; 2 -> 1.03; else -> 1.0 }
 
         var blockInPk = 0f
@@ -113,8 +125,14 @@ class KobirProDsEngine(private var sr: Double = 48000.0) {
         var worstGrLin = 1.0
 
         for (i in 0 until count) {
-            val dryL = l[i] * inGain
-            val dryR = r[i] * inGain
+            smoothInGain += (targetInGain - smoothInGain) * 0.003
+            smoothOutGain += (targetOutGain - smoothOutGain) * 0.003
+            smoothBypass += (targetBypass - smoothBypass) * 0.005
+
+            val rawDryL = l[i].toDouble()
+            val rawDryR = r[i].toDouble()
+            val dryL = rawDryL * smoothInGain
+            val dryR = rawDryR * smoothInGain
             val inPk = max(abs(dryL), abs(dryR)).toFloat()
             if (inPk > blockInPk) blockInPk = inPk
 
@@ -148,8 +166,8 @@ class KobirProDsEngine(private var sr: Double = 48000.0) {
             val detR = scLpR.process(scHpR.process(procR))
 
             if (state.audition) {
-                val al = (detL * outGain).toFloat().coerceIn(-1.2f, 1.2f)
-                val ar = (detR * outGain).toFloat().coerceIn(-1.2f, 1.2f)
+                val al = (detL * smoothOutGain).toFloat().coerceIn(-1.2f, 1.2f)
+                val ar = (detR * smoothOutGain).toFloat().coerceIn(-1.2f, 1.2f)
                 l[i] = al; r[i] = ar
                 val outPk = max(abs(al), abs(ar))
                 if (outPk > blockOutPk) blockOutPk = outPk
@@ -190,19 +208,21 @@ class KobirProDsEngine(private var sr: Double = 48000.0) {
             val minStepG = kotlin.math.min(smoothGrL, smoothGrR)
             if (minStepG < worstGrLin) worstGrLin = minStepG
 
-            val outL: Double
-            val outR: Double
+            val wetL: Double
+            val wetR: Double
             if (isSplit) {
                 val hiL = splitHpL.process(delL)
                 val loL = delL - hiL
                 val hiR = splitHpR.process(delR)
                 val loR = delR - hiR
-                outL = (loL + hiL * smoothGrL) * outGain
-                outR = (loR + hiR * smoothGrR) * outGain
+                wetL = (loL + hiL * smoothGrL) * smoothOutGain
+                wetR = (loR + hiR * smoothGrR) * smoothOutGain
             } else {
-                outL = delL * smoothGrL * outGain
-                outR = delR * smoothGrR * outGain
+                wetL = delL * smoothGrL * smoothOutGain
+                wetR = delR * smoothGrR * smoothOutGain
             }
+            val outL = rawDryL * (1.0 - smoothBypass) + wetL * smoothBypass
+            val outR = rawDryR * (1.0 - smoothBypass) + wetR * smoothBypass
 
             val fL = if (outL.isFinite()) outL.toFloat().coerceIn(-1.2f, 1.2f) else 0f
             val fR = if (outR.isFinite()) outR.toFloat().coerceIn(-1.2f, 1.2f) else 0f

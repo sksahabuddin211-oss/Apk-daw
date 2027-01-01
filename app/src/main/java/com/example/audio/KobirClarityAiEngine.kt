@@ -22,9 +22,18 @@ class KobirClarityAiEngine(private var sr: Double = 48000.0) {
     private val hopSize = 128
     private val bins = fftSize / 2 + 1
 
+    // Exact COLA-compliant sqrt-Hann (sine) window for 50% overlap analysis+synthesis:
+    // w[i]^2 + w[i + hop]^2 == sin^2(θ) + cos^2(θ) == 1.0000000 EXACTLY (zero 375 Hz buzz ripple!)
     private val window = FloatArray(fftSize) { i ->
-        (0.5 - 0.5 * cos(2.0 * PI * i / fftSize)).toFloat()
+        sin(PI * (i + 0.5) / fftSize).toFloat()
     }
+
+    // Precomputed FFT butterfly twiddle tables (zero cos/sin calls on the audio thread!)
+    private val twiddleCos = FloatArray(fftSize / 2)
+    private val twiddleSin = FloatArray(fftSize / 2)
+
+    private var smoothBypassMix = 1f
+    private var smoothAmount = 0f
 
     // Two independent STFT channel states (shared mask in SINGLE mode, independent in DOUBLE mode)
     private class ChannelState(fftSize: Int, bins: Int) {
@@ -61,6 +70,11 @@ class KobirClarityAiEngine(private var sr: Double = 48000.0) {
     val uiRemovedSpec = FloatArray(specBins)
 
     init {
+        for (k in 0 until fftSize / 2) {
+            val ang = 2.0 * PI * k / fftSize
+            twiddleCos[k] = cos(ang).toFloat()
+            twiddleSin[k] = sin(ang).toFloat()
+        }
         rebuildModelWeights()
     }
 
@@ -123,22 +137,23 @@ class KobirClarityAiEngine(private var sr: Double = 48000.0) {
             }
         }
         var len = 2
+        val sign = if (inverse) 1f else -1f
         while (len <= n) {
-            val ang = (if (inverse) 2.0 else -2.0) * PI / len
-            val wlenR = cos(ang).toFloat()
-            val wlenI = sin(ang).toFloat()
+            val half = len shr 1
+            val step = n / len
             var i = 0
             while (i < n) {
-                var wR = 1f; var wI = 0f
-                for (k in 0 until len / 2) {
+                var tIdx = 0
+                for (k in 0 until half) {
+                    val wR = twiddleCos[tIdx]
+                    val wI = sign * twiddleSin[tIdx]
                     val uR = re[i + k]; val uI = im[i + k]
-                    val vR = re[i + k + len / 2] * wR - im[i + k + len / 2] * wI
-                    val vI = re[i + k + len / 2] * wI + im[i + k + len / 2] * wR
+                    val vrIdx = i + k + half
+                    val vR = re[vrIdx] * wR - im[vrIdx] * wI
+                    val vI = re[vrIdx] * wI + im[vrIdx] * wR
                     re[i + k] = uR + vR; im[i + k] = uI + vI
-                    re[i + k + len / 2] = uR - vR; im[i + k + len / 2] = uI - vI
-                    val nR = wR * wlenR - wI * wlenI
-                    wI = wR * wlenI + wI * wlenR
-                    wR = nR
+                    re[vrIdx] = uR - vR; im[vrIdx] = uI - vI
+                    tIdx += step
                 }
                 i += len
             }
@@ -233,12 +248,14 @@ class KobirClarityAiEngine(private var sr: Double = 48000.0) {
     }
 
     fun processBlock(l: FloatArray, r: FloatArray, count: Int, state: ClarityAiState): Float {
-        if (state.bypass || state.amount <= 0.002f) {
+        val targetBypass = if (state.bypass || state.amount <= 0.002f) 0f else 1f
+        if (targetBypass == 0f && smoothBypassMix < 0.001f) {
+            smoothBypassMix = 0f
             aiActivity = 0f
             meterRemovedDb = -60f
             return 0f
         }
-        val amt = state.amount.coerceIn(0f, 1f)
+        val targetAmt = state.amount.coerceIn(0f, 1f)
         val width = state.width.coerceIn(0f, 1f)
         val doubleMode = state.analysisMode == ClarityAnalysisMode.DOUBLE
 
@@ -258,10 +275,12 @@ class KobirClarityAiEngine(private var sr: Double = 48000.0) {
             var wetL = chL.outRing[hopPos]
             var wetR = chR.outRing[hopPos]
 
+            smoothAmount += (targetAmt - smoothAmount) * 0.004f
+            smoothBypassMix += (targetBypass - smoothBypassMix) * 0.006f
             hopPos++
             if (hopPos >= hopSize) {
-                analyzeAndMask(chL, amt, state.model, null)
-                analyzeAndMask(chR, amt, state.model, if (doubleMode) null else chL.prevGain)
+                analyzeAndMask(chL, smoothAmount, state.model, null)
+                analyzeAndMask(chR, smoothAmount, state.model, if (doubleMode) null else chL.prevGain)
 
                 // Update compact UI visualization spectra
                 val step = (bins / specBins).coerceAtLeast(1)
@@ -294,14 +313,17 @@ class KobirClarityAiEngine(private var sr: Double = 48000.0) {
             val rm = max(abs(dryL - wetL), abs(dryR - wetR))
             if (rm > remPk) remPk = rm
 
-            val outL = if (state.auditionOriginal) dryL else wetL
-            val outR = if (state.auditionOriginal) dryR else wetR
+            val bm = if (state.auditionOriginal) 0f else smoothBypassMix
+            val outL = dryL * (1f - bm) + wetL * bm
+            val outR = dryR * (1f - bm) + wetR * bm
             val safeL = if (outL.isFinite()) outL.coerceIn(-1.2f, 1.2f) else 0f
             val safeR = if (outR.isFinite()) outR.coerceIn(-1.2f, 1.2f) else 0f
             l[i] = safeL; r[i] = safeR
             val op = max(abs(safeL), abs(safeR))
             if (op > outPk) outPk = op
         }
+
+        val amt = smoothAmount
 
         meterInDb = (20f * log10(max(inPk, 1e-4f))).coerceIn(-60f, 6f)
         meterOutDb = (20f * log10(max(outPk, 1e-4f))).coerceIn(-60f, 6f)

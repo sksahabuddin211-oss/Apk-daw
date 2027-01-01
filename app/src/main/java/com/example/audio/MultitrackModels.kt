@@ -184,8 +184,31 @@ data class DawMasterFx(
     val delayTempoSync: Boolean = true,
     val delayPingPong: Boolean = true,
     val delayLowCutHz: Float = 220f,
-    val delayHighCutHz: Float = 4800f
-)
+    val delayHighCutHz: Float = 4800f,
+    // Custom 10-slot Master Bus Flagship Plugin Chain (replaces fixed mastering modules)
+    val masterPlugins: List<DawFxPlugin> = emptyList()
+) {
+    val activeMasterPluginCount: Int
+        get() = masterPlugins.count { it.enabled }
+
+    fun masterSlotsArray(): List<DawFxPlugin?> {
+        val slots = MutableList<DawFxPlugin?>(MAX_FX_SLOTS) { null }
+        val unslotted = mutableListOf<DawFxPlugin>()
+        for (p in masterPlugins) {
+            if (p.slotIndex in 0 until MAX_FX_SLOTS && slots[p.slotIndex] == null) {
+                slots[p.slotIndex] = p
+            } else {
+                unslotted.add(p)
+            }
+        }
+        var cursor = 0
+        for (p in unslotted) {
+            while (cursor < MAX_FX_SLOTS && slots[cursor] != null) cursor++
+            if (cursor < MAX_FX_SLOTS) slots[cursor] = p
+        }
+        return slots
+    }
+}
 
 /**
  * Non-destructive clip placed on a multitrack DAW timeline.

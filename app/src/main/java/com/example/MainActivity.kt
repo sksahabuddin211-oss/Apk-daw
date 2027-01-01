@@ -1,10 +1,13 @@
 package com.example
 
+import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -155,6 +158,20 @@ fun KobirStudioApp(
     val lastExportResult by viewModel.lastExportResult.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
+
+    // App opens and stays Landscape by default; ONLY Record screen switches to Portrait.
+    LaunchedEffect(currentRoute) {
+        val activity = context as? Activity ?: return@LaunchedEffect
+        val targetOrientation = if (currentRoute == StudioRoute.RECORDER.route) {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+        if (activity.requestedOrientation != targetOrientation) {
+            activity.requestedOrientation = targetOrientation
+        }
+    }
 
     LaunchedEffect(statusToast) {
         val msg = statusToast ?: return@LaunchedEffect
@@ -195,7 +212,8 @@ fun KobirStudioApp(
                 }
             },
             bottomBar = {
-                if (!isExpanded && currentRoute != StudioRoute.EDITOR.route) {
+                val hideChrome = currentRoute == StudioRoute.EDITOR.route || currentRoute == StudioRoute.HOME.route
+                if (!isExpanded && !hideChrome) {
                     androidx.compose.foundation.layout.Column {
                         androidx.compose.material3.HorizontalDivider(
                             thickness = 1.dp,
@@ -243,7 +261,8 @@ fun KobirStudioApp(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                if (isExpanded && currentRoute != StudioRoute.EDITOR.route) {
+                val hideChrome = currentRoute == StudioRoute.EDITOR.route || currentRoute == StudioRoute.HOME.route
+                if (isExpanded && !hideChrome) {
                     NavigationRail(
                         containerColor = theme.panelDark,
                         contentColor = theme.textBright
@@ -276,10 +295,11 @@ fun KobirStudioApp(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.TopCenter
                 ) {
+                    val fullBleed = currentRoute == StudioRoute.EDITOR.route || currentRoute == StudioRoute.HOME.route
                     NavHost(
                         navController = navController,
                         startDestination = StudioRoute.HOME.route,
-                        modifier = if (currentRoute == StudioRoute.EDITOR.route) Modifier.fillMaxSize() else Modifier.widthIn(max = 760.dp)
+                        modifier = if (fullBleed) Modifier.fillMaxSize() else Modifier.widthIn(max = 760.dp)
                     ) {
                         composable(StudioRoute.HOME.route) {
                             HomeScreen(

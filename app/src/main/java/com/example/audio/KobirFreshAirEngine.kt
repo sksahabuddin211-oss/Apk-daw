@@ -21,6 +21,12 @@ class KobirFreshAirEngine(private var sr: Double = 48000.0) {
 
     private var midEnv = 0.0
     private var highEnv = 0.0
+    private var smoothMid = 0.2
+    private var smoothHigh = 0.3
+    private var smoothTrim = 1.0
+    private var smoothMix = 1.0
+    private var smoothBypass = 1.0
+    private var paramsInit = false
     private var filtersReady = false
 
     @Volatile var meterPeakDb: Float = -60f
@@ -45,17 +51,24 @@ class KobirFreshAirEngine(private var sr: Double = 48000.0) {
     }
 
     fun processBlock(l: FloatArray, r: FloatArray, count: Int, state: FreshAirState): Float {
-        if (state.bypass) {
+        val targetBypass = if (state.bypass) 0.0 else 1.0
+        if (targetBypass == 0.0 && smoothBypass < 0.001) {
+            smoothBypass = 0.0
             activityAmt = 0f
             return 0f
         }
         ensureFilters()
 
         val inGain = Math.pow(10.0, state.inputGainDb.coerceIn(-12f, 12f) / 20.0)
-        val trimGain = Math.pow(10.0, state.trimDb.coerceIn(-24f, 12f) / 20.0)
-        val midAmt = (state.midAir.coerceIn(0f, 100f) / 100.0) * 1.15
-        val highAmt = (state.highAir.coerceIn(0f, 100f) / 100.0) * 1.25
-        val mix = state.dryWet.coerceIn(0f, 1f).toDouble()
+        val targetTrim = Math.pow(10.0, state.trimDb.coerceIn(-24f, 12f) / 20.0)
+        val targetMid = (state.midAir.coerceIn(0f, 100f) / 100.0) * 1.15
+        val targetHigh = (state.highAir.coerceIn(0f, 100f) / 100.0) * 1.25
+        val targetMix = state.dryWet.coerceIn(0f, 1f).toDouble()
+        if (!paramsInit) {
+            smoothMid = targetMid; smoothHigh = targetHigh
+            smoothTrim = targetTrim; smoothMix = targetMix
+            smoothBypass = targetBypass; paramsInit = true
+        }
         val harmOn = state.harmonicEnabled && state.harmonicAmount > 0.01f
         val harmDrive = state.harmonicAmount.coerceIn(0f, 1f).toDouble() * 0.45
 
@@ -66,6 +79,12 @@ class KobirFreshAirEngine(private var sr: Double = 48000.0) {
         var sumSq = 0.0
 
         for (i in 0 until count) {
+            smoothMid += (targetMid - smoothMid) * 0.003
+            smoothHigh += (targetHigh - smoothHigh) * 0.003
+            smoothTrim += (targetTrim - smoothTrim) * 0.003
+            smoothMix += (targetMix - smoothMix) * 0.003
+            smoothBypass += (targetBypass - smoothBypass) * 0.005
+
             val dryL = l[i] * inGain
             val dryR = r[i] * inGain
 
@@ -92,8 +111,8 @@ class KobirFreshAirEngine(private var sr: Double = 48000.0) {
             highEnv = if (hPk > highEnv) att * highEnv + (1.0 - att) * hPk else rel * highEnv + (1.0 - rel) * hPk
             val hDyn = if (highEnv > 0.10) (0.10 / highEnv).coerceIn(0.40, 1.0) else 1.0
 
-            var addL = mL * mDyn * midAmt + hL * hDyn * highAmt
-            var addR = mR * mDyn * midAmt + hR * hDyn * highAmt
+            var addL = mL * mDyn * smoothMid + hL * hDyn * smoothHigh
+            var addR = mR * mDyn * smoothMid + hR * hDyn * smoothHigh
 
             // Optional even-order harmonic warmth module (strictly bypassed when disabled!)
             if (harmOn) {
@@ -101,10 +120,11 @@ class KobirFreshAirEngine(private var sr: Double = 48000.0) {
                 addR += tanh(addR * 2.2) * harmDrive + 0.18 * harmDrive * addR * addR
             }
 
-            val wetL = (dryL + addL) * trimGain
-            val wetR = (dryR + addR) * trimGain
-            val outL = dryL * (1.0 - mix) + wetL * mix
-            val outR = dryR * (1.0 - mix) + wetR * mix
+            val wetL = (dryL + addL) * smoothTrim
+            val wetR = (dryR + addR) * smoothTrim
+            val bm = smoothMix * smoothBypass
+            val outL = dryL * (1.0 - bm) + wetL * bm
+            val outR = dryR * (1.0 - bm) + wetR * bm
 
             val fL = if (outL.isFinite()) outL.toFloat().coerceIn(-1.2f, 1.2f) else 0f
             val fR = if (outR.isFinite()) outR.toFloat().coerceIn(-1.2f, 1.2f) else 0f
@@ -114,6 +134,8 @@ class KobirFreshAirEngine(private var sr: Double = 48000.0) {
             if (spk > pk) pk = spk
             sumSq += (fL * fL + fR * fR) * 0.5
         }
+        val midAmt = smoothMid
+        val highAmt = smoothHigh
 
         val pDb = (20f * log10(max(pk, 1e-4f))).coerceIn(-60f, 6f)
         val rms = sqrt(sumSq / count.coerceAtLeast(1)).toFloat()

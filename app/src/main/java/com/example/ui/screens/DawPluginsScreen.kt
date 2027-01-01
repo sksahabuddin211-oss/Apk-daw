@@ -125,7 +125,7 @@ fun DawPluginsScreen(daw: MultitrackDawController) {
     var pickerSlotIndex by remember { mutableStateOf<Int?>(null) }
     var showMasterBus by remember { mutableStateOf(false) }
     var editingBus by remember { mutableStateOf(selectedBusId != null && selectedTrackId == null) }
-    var fullscreenOpen by remember { mutableStateOf(false) }
+    var fullscreenOpen by remember(focusedPluginId) { mutableStateOf(focusedPluginId != null) }
 
     val selectedTrack = tracks.firstOrNull { it.id == selectedTrackId } ?: tracks.firstOrNull()
     val selectedBus: DawBus? = buses.firstOrNull { it.id == selectedBusId } ?: buses.firstOrNull()

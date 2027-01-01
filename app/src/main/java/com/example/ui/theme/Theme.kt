@@ -17,7 +17,7 @@ val StudioShapes = Shapes(
 
 @Composable
 fun KobirStudioTheme(
-    themeMode: DawThemeMode = DawThemeMode.LOGIC_PRO,
+    themeMode: DawThemeMode = DawThemeMode.BRUSHED_SILVER,
     content: @Composable () -> Unit
 ) {
     val palette = paletteForTheme(themeMode)

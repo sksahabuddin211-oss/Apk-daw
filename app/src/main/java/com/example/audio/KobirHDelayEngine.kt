@@ -22,14 +22,17 @@ class KobirHDelayEngine(private var sr: Double = 48000.0) {
     private var writeIdx = 0
 
     private var smoothDelaySmp = (0.32 * sr)
+    private var smoothFb = 0.35
+    private var smoothMix = 0.3
+    private var smoothOutGain = 1.0
+    private var smoothBypass = 1.0
     private var delayInitialized = false
     private var lfoPhase = 0.0
     private var duckEnv = 0.0
 
-    // Lo-Fi sample-and-hold state
-    private var lofiHoldCounter = 0
-    private var lofiL = 0.0
-    private var lofiR = 0.0
+    // Warm Lo-Fi vintage filter state (no harsh zero-order hold clicks!)
+    private var lofiLpL = 0.0
+    private var lofiLpR = 0.0
 
     // Feedback-loop filters
     private val hpL = DoubleBiquad(); private val hpR = DoubleBiquad()
@@ -85,7 +88,11 @@ class KobirHDelayEngine(private var sr: Double = 48000.0) {
     }
 
     fun processBlock(l: FloatArray, r: FloatArray, count: Int, state: HDelayState, hostBpm: Float) {
-        if (state.bypass) return
+        val targetBypass = if (state.bypass) 0.0 else 1.0
+        if (targetBypass == 0.0 && smoothBypass < 0.001) {
+            smoothBypass = 0.0
+            return
+        }
 
         val hpHz = state.hiPassHz.toDouble().coerceIn(20.0, 20000.0)
         val lpHz = state.loPassHz.toDouble().coerceIn(20.0, minOf(20000.0, sr * 0.46))
@@ -100,23 +107,28 @@ class KobirHDelayEngine(private var sr: Double = 48000.0) {
         effectiveDelayMs = targetMs.toFloat()
 
         val targetSmp = (targetMs * 0.001 * sr).coerceIn(2.0, maxDelaySamples - 8.0)
+        val fb = if (state.freeze) 0.999 else (state.feedbackPct.coerceIn(0f, 200f) / 100.0)
+        val targetFb = if (fb > 1.0) 1.0 + (fb - 1.0) * 0.25 else fb
+        val targetMix = (state.dryWetPct.coerceIn(0f, 100f) / 100.0)
+        val targetOutGain = Math.pow(10.0, state.outputDb.coerceIn(-18f, 18f) / 20.0)
+
         if (!delayInitialized) {
             smoothDelaySmp = targetSmp
+            smoothFb = targetFb
+            smoothMix = targetMix
+            smoothOutGain = targetOutGain
+            smoothBypass = targetBypass
             delayInitialized = true
         }
-        val fb = if (state.freeze) 0.999 else (state.feedbackPct.coerceIn(0f, 200f) / 100.0)
-        // Smooth runaway protection above 100% feedback (controlled self-oscillation)
-        val fbSafe = if (fb > 1.0) 1.0 + (fb - 1.0) * 0.25 else fb
-        val mix = (state.dryWetPct.coerceIn(0f, 100f) / 100.0)
-        val outGain = Math.pow(10.0, state.outputDb.coerceIn(-18f, 18f) / 20.0)
+
         val modDepth = (state.modDepthPct.coerceIn(0f, 100f) / 100.0) * (0.0035 * sr)
-        // Musical Hz mapping from knob 0.1..6000 (keeps low end lush chorus & upper end FM warble)
         val modHz = (0.1 + (state.modRateKnob.coerceIn(0.1f, 6000f) / 6000.0) * 8.0).coerceIn(0.1, 10.0)
         val lfoInc = 2.0 * PI * modHz / sr
         val duckAmt = (state.duckingPct.coerceIn(0f, 100f) / 100.0)
         val attDuck = exp(-1.0 / (0.005 * sr))
         val relDuck = exp(-1.0 / (0.240 * sr))
-        val analogNoiseAmp = if (state.analogMode >= 2) 0.00025 * state.analogMode else 0.0
+        val analogNoiseAmp = if (state.analogMode >= 2) 0.00018 * state.analogMode else 0.0
+        val lofiAlpha = (1.0 - exp(-2.0 * PI * 3200.0 / sr)).coerceIn(0.1, 0.85)
 
         var blockPk = 0f
 
@@ -124,7 +136,12 @@ class KobirHDelayEngine(private var sr: Double = 48000.0) {
             val dryL = l[i].toDouble()
             val dryR = r[i].toDouble()
 
-            smoothDelaySmp += (targetSmp - smoothDelaySmp) * 0.004
+            smoothDelaySmp += (targetSmp - smoothDelaySmp) * 0.0008
+            smoothFb += (targetFb - smoothFb) * 0.0025
+            smoothMix += (targetMix - smoothMix) * 0.003
+            smoothOutGain += (targetOutGain - smoothOutGain) * 0.003
+            smoothBypass += (targetBypass - smoothBypass) * 0.005
+
             lfoPhase += lfoInc
             if (lfoPhase > 2.0 * PI) lfoPhase -= 2.0 * PI
             val modL = sin(lfoPhase) * modDepth
@@ -133,17 +150,14 @@ class KobirHDelayEngine(private var sr: Double = 48000.0) {
             var tapL = readCubic(bufL, (smoothDelaySmp + modL).coerceIn(2.0, maxDelaySamples - 8.0))
             var tapR = readCubic(bufR, (smoothDelaySmp + modR).coerceIn(2.0, maxDelaySamples - 8.0))
 
-            // Lo-Fi bit-depth & sample-rate crusher
+            // Warm vintage Lo-Fi bandwidth & soft tape saturation (zero harsh buzzing crackle!)
             if (state.loFi) {
-                if (lofiHoldCounter % 4 == 0) {
-                    lofiL = (tapL * 128.0).toInt() / 128.0
-                    lofiR = (tapR * 128.0).toInt() / 128.0
-                }
-                lofiHoldCounter++
-                tapL = lofiL; tapR = lofiR
+                lofiLpL += lofiAlpha * (tapL - lofiLpL)
+                lofiLpR += lofiAlpha * (tapR - lofiLpR)
+                tapL = tanh(lofiLpL * 1.45) / 1.32
+                tapR = tanh(lofiLpR * 1.45) / 1.32
             }
 
-            // Analog mode coloration & feedback filters
             if (state.analogMode > 0) {
                 tapL = analogColor(tapL + tinyNoise() * analogNoiseAmp, state.analogMode)
                 tapR = analogColor(tapR + tinyNoise() * analogNoiseAmp, state.analogMode)
@@ -151,7 +165,6 @@ class KobirHDelayEngine(private var sr: Double = 48000.0) {
             if (hpHz > 25.0) { tapL = hpL.process(tapL); tapR = hpR.process(tapR) }
             if (lpHz < sr * 0.44) { tapL = lpL.process(tapL); tapR = lpR.process(tapR) }
 
-            // Soft safety clamp for 100-200% self-oscillation
             val safeTapL = tanh(tapL).coerceIn(-1.5, 1.5)
             val safeTapR = tanh(tapR).coerceIn(-1.5, 1.5)
 
@@ -161,21 +174,20 @@ class KobirHDelayEngine(private var sr: Double = 48000.0) {
             when (state.stereoMode) {
                 HDelayStereoMode.PING_PONG -> {
                     val mono = (inInjectL + inInjectR) * 0.5
-                    bufL[writeIdx] = (mono + safeTapR * fbSafe).coerceIn(-3.0, 3.0).toFloat()
-                    bufR[writeIdx] = (safeTapL * fbSafe).coerceIn(-3.0, 3.0).toFloat()
+                    bufL[writeIdx] = (mono + safeTapR * smoothFb).coerceIn(-3.0, 3.0).toFloat()
+                    bufR[writeIdx] = (safeTapL * smoothFb).coerceIn(-3.0, 3.0).toFloat()
                 }
                 HDelayStereoMode.LEFT -> {
-                    bufL[writeIdx] = (inInjectL + safeTapL * fbSafe).coerceIn(-3.0, 3.0).toFloat()
-                    bufR[writeIdx] = (inInjectR * 0.35 + safeTapR * fbSafe * 0.72).coerceIn(-3.0, 3.0).toFloat()
+                    bufL[writeIdx] = (inInjectL + safeTapL * smoothFb).coerceIn(-3.0, 3.0).toFloat()
+                    bufR[writeIdx] = (inInjectR * 0.35 + safeTapR * smoothFb * 0.72).coerceIn(-3.0, 3.0).toFloat()
                 }
                 HDelayStereoMode.RIGHT -> {
-                    bufL[writeIdx] = (inInjectL * 0.35 + safeTapL * fbSafe * 0.72).coerceIn(-3.0, 3.0).toFloat()
-                    bufR[writeIdx] = (inInjectR + safeTapR * fbSafe).coerceIn(-3.0, 3.0).toFloat()
+                    bufL[writeIdx] = (inInjectL * 0.35 + safeTapL * smoothFb * 0.72).coerceIn(-3.0, 3.0).toFloat()
+                    bufR[writeIdx] = (inInjectR + safeTapR * smoothFb).coerceIn(-3.0, 3.0).toFloat()
                 }
             }
             writeIdx = (writeIdx + 1) % maxDelaySamples
 
-            // Optional feedback ducking while vocal is speaking
             var duckG = 1.0
             if (duckAmt > 0.01) {
                 val dp = max(abs(dryL), abs(dryR))
@@ -183,8 +195,10 @@ class KobirHDelayEngine(private var sr: Double = 48000.0) {
                 duckG = (1.0 - (duckEnv * 4.5 * duckAmt).coerceIn(0.0, 0.85))
             }
 
-            val outL = (dryL * (1.0 - mix * 0.35) + safeTapL * mix * duckG) * outGain
-            val outR = (dryR * (1.0 - mix * 0.35) + safeTapR * mix * duckG) * outGain
+            val wetOutL = (dryL * (1.0 - smoothMix * 0.35) + safeTapL * smoothMix * duckG) * smoothOutGain
+            val wetOutR = (dryR * (1.0 - smoothMix * 0.35) + safeTapR * smoothMix * duckG) * smoothOutGain
+            val outL = dryL * (1.0 - smoothBypass) + wetOutL * smoothBypass
+            val outR = dryR * (1.0 - smoothBypass) + wetOutR * smoothBypass
             val fL = if (outL.isFinite()) outL.toFloat().coerceIn(-1.4f, 1.4f) else 0f
             val fR = if (outR.isFinite()) outR.toFloat().coerceIn(-1.4f, 1.4f) else 0f
             l[i] = fL; r[i] = fR

@@ -48,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -158,7 +159,7 @@ fun MultitrackTimelineCanvas(
         Column(
             modifier = modifier
                 .fillMaxSize()
-                .background(Color(0xFF14171C))
+                .background(Brush.verticalGradient(listOf(Color(0xFFC5CBD4), Color(0xFF9EA6B2))))
                 .padding(24.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
@@ -168,7 +169,7 @@ fun MultitrackTimelineCanvas(
                 fontFamily = MonoFontFamily,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
-                color = BrushedSilverBright,
+                color = Color(0xFF14181F),
                 letterSpacing = 1.4.sp
             )
             Spacer(Modifier.height(6.dp))
@@ -176,16 +177,16 @@ fun MultitrackTimelineCanvas(
                 text = "No tracks yet. Add a track to record or import audio files.",
                 fontFamily = MonoFontFamily,
                 fontSize = 10.5.sp,
-                color = BrushedSilverDim
+                color = Color(0xFF333C49)
             )
             Spacer(Modifier.height(18.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                EmptyActionPill(Icons.Rounded.Add, "ADD TRACK", CyanStudio, onAddTrack)
-                EmptyActionPill(Icons.Outlined.FileOpen, "IMPORT", LedGreenSafe, onImportAudio)
+                EmptyActionPill(Icons.Rounded.Add, "ADD TRACK", Color(0xFF0A66C2), onAddTrack)
+                EmptyActionPill(Icons.Outlined.FileOpen, "IMPORT", Color(0xFF15803D), onImportAudio)
             }
             if (hasWorkspaceAudio) {
                 Spacer(Modifier.height(10.dp))
-                EmptyActionPill(Icons.Rounded.LibraryMusic, "LOAD RECORDING / BEAT", LedAmberWarn, onLoadWorkspace)
+                EmptyActionPill(Icons.Rounded.LibraryMusic, "LOAD RECORDING / BEAT", Color(0xFFB45309), onLoadWorkspace)
             }
         }
         return
@@ -194,23 +195,23 @@ fun MultitrackTimelineCanvas(
     Row(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF14171C))
+            .background(Color(0xFF8C939F))
     ) {
-        // --- LEFT FIXED TRACK HEADER COLUMN ---
+        // --- LEFT FIXED TRACK HEADER COLUMN (Brushed Silver Hardware) ---
         Column(
             modifier = Modifier
                 .width(TrackHeaderWidth)
                 .fillMaxHeight()
-                .background(Color(0xFF23262B))
-                .border(1.dp, MetallicBorderSoft)
+                .background(Brush.verticalGradient(listOf(Color(0xFF7D8591), Color(0xFF565D68))))
+                .border(1.dp, Color(0xFF4B525E))
         ) {
             // Top Corner Header Cell (aligns with timeline ruler)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(RulerHeight)
-                    .background(Color(0xFF2C2F36))
-                    .border(0.8.dp, MetallicBorder),
+                    .background(Brush.verticalGradient(listOf(Color(0xFFE7EBF0), Color(0xFFBDC3CC))))
+                    .border(0.8.dp, Color(0xFF666E7C)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -218,7 +219,7 @@ fun MultitrackTimelineCanvas(
                     fontFamily = MonoFontFamily,
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Bold,
-                    color = BrushedSilverDim,
+                    color = Color(0xFF1A2029),
                     letterSpacing = 0.8.sp
                 )
             }
@@ -244,26 +245,28 @@ fun MultitrackTimelineCanvas(
                     )
                 }
 
-                // + TRACK Button (Audio Evolution Mobile iconic bottom slot)
+                // + TRACK Button (Brushed Silver Card matching mockup)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(34.dp)
-                        .background(StudioPanelDark)
-                        .border(0.8.dp, MetallicBorderSoft)
+                        .height(36.dp)
+                        .padding(horizontal = 2.dp, vertical = 2.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Brush.verticalGradient(listOf(Color(0xFFECEFF4), Color(0xFFB8BFC9))))
+                        .border(1.dp, Color(0xFF646C79), RoundedCornerShape(5.dp))
                         .clickable(onClick = onAddTrack)
                         .testTag("aem_add_track_button"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = "Add Track", tint = CyanStudio, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Add, contentDescription = "Add Track", tint = Color(0xFF0A66C2), modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text(
                         text = "TRACK",
                         fontFamily = MonoFontFamily,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
-                        color = CyanStudio
+                        color = Color(0xFF14181F)
                     )
                 }
             }
@@ -424,20 +427,20 @@ private fun EmptyActionPill(
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(accent.copy(alpha = 0.2f))
-            .border(1.dp, accent.copy(alpha = 0.75f), RoundedCornerShape(8.dp))
+            .background(Color(0xFF1E232A))
+            .border(1.2.dp, accent, RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Icon(icon, contentDescription = label, tint = accent, modifier = Modifier.size(16.dp))
+        Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(16.dp))
         Text(
             text = label,
             fontFamily = MonoFontFamily,
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
-            color = accent
+            color = Color.White
         )
     }
 }
@@ -462,23 +465,30 @@ private fun TrackHeaderStrip(
         modifier = Modifier
             .fillMaxWidth()
             .height(TrackLaneHeight)
-            .background(if (selected) Color(0xFF32363E) else Color(0xFF25282E))
-            .border(0.8.dp, if (selected) accent.copy(alpha = 0.7f) else MetallicBorderSoft)
+            .padding(vertical = 1.dp)
+            .background(
+                if (selected) Brush.verticalGradient(listOf(Color(0xFFECEFF4), Color(0xFFC9CFD8), Color(0xFFB5BCC7)))
+                else Brush.verticalGradient(listOf(Color(0xFFE1E5EB), Color(0xFFBDC3CC), Color(0xFFA9B1BC)))
+            )
+            .border(
+                width = if (selected) 1.2.dp else 0.8.dp,
+                color = if (selected) Color(0xFF0A74DA) else Color(0xFF6B7280)
+            )
             .clickable(onClick = onSelect)
     ) {
-        // Track Color Bar
+        // Track Color Bar (Electric Blue for Vocal 1!)
         Box(
             modifier = Modifier
                 .width(5.dp)
                 .fillMaxHeight()
-                .background(accent)
+                .background(if (track.colorIndex == 0) Color(0xFF0A74DA) else accent)
         )
 
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .padding(horizontal = 5.dp, vertical = 3.dp),
+                .padding(horizontal = 5.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
@@ -489,9 +499,9 @@ private fun TrackHeaderStrip(
                 Text(
                     text = track.name,
                     fontFamily = MonoFontFamily,
-                    fontSize = 9.5.sp,
+                    fontSize = 9.8.sp,
                     fontWeight = FontWeight.Bold,
-                    color = BrushedSilverBright,
+                    color = Color(0xFF14181F),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -499,7 +509,7 @@ private fun TrackHeaderStrip(
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
                     contentDescription = "Track Options",
-                    tint = BrushedSilverDim,
+                    tint = Color(0xFF333C49),
                     modifier = Modifier
                         .size(20.dp)
                         .clip(RoundedCornerShape(4.dp))
@@ -509,24 +519,24 @@ private fun TrackHeaderStrip(
                 )
             }
 
-            // Live track M / S / R / FX LED pills
+            // Crisp Dark Charcoal M / S / R / FX buttons on brushed silver strip
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                MiniLedBtn("M", track.muted, LedAmberWarn, Modifier.weight(1f), onMute)
-                MiniLedBtn("S", track.solo, LedGreenSafe, Modifier.weight(1f), onSolo)
-                MiniLedBtn("R", track.recordArmed, LedRecordRed, Modifier.weight(1f), onArm)
+                MiniLedBtn("M", track.muted, Color(0xFFF59E0B), Modifier.weight(1f), onMute)
+                MiniLedBtn("S", track.solo, Color(0xFF26C948), Modifier.weight(1f), onSolo)
+                MiniLedBtn("R", track.recordArmed, Color(0xFFE53935), Modifier.weight(1f), onArm)
                 MiniLedBtn(
                     text = if (fxCount > 0) "F$fxCount" else "FX",
                     active = fxCount > 0,
-                    color = CyanStudio,
+                    color = Color(0xFF0A74DA),
                     modifier = Modifier.weight(1.15f),
                     onClick = onFx
                 )
             }
 
-            // Gain readout + mini bar meter
+            // Gain readout + recessed VU bar meter
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -535,21 +545,23 @@ private fun TrackHeaderStrip(
                 Text(
                     text = "${if (track.gainDb > 0) "+" else ""}${track.gainDb.roundToInt()}dB",
                     fontFamily = MonoFontFamily,
-                    fontSize = 7.5.sp,
-                    color = BrushedSilverDim
+                    fontSize = 7.8.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF1F2630)
                 )
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(StudioRackWell)
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(2.5.dp))
+                        .background(Color(0xFF1D2229))
+                        .border(0.5.dp, Color(0xFF4B5563), RoundedCornerShape(2.5.dp))
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxHeight()
                             .fillMaxWidth(vuNorm)
-                            .background(if (vuDb > -1f) LedRecordRed else LedGreenSafe)
+                            .background(if (vuDb > -1f) Color(0xFFE53935) else Color(0xFF0A74DA))
                     )
                 }
             }
@@ -567,19 +579,19 @@ private fun MiniLedBtn(
 ) {
     Box(
         modifier = modifier
-            .height(19.dp)
-            .clip(RoundedCornerShape(3.dp))
-            .background(if (active) color else StudioRackWell)
-            .border(0.8.dp, if (active) Color.White.copy(alpha = 0.6f) else MetallicBorderSoft, RoundedCornerShape(3.dp))
+            .height(20.dp)
+            .clip(RoundedCornerShape(3.5.dp))
+            .background(if (active) color else Color(0xFF282D36))
+            .border(0.8.dp, if (active) Color.White.copy(alpha = 0.78f) else Color(0xFF14181F), RoundedCornerShape(3.5.dp))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,
             fontFamily = MonoFontFamily,
-            fontSize = 9.sp,
+            fontSize = 8.5.sp,
             fontWeight = FontWeight.Bold,
-            color = if (active) Color(0xFF141619) else BrushedSilverDim
+            color = if (active && color != Color(0xFF0A74DA)) Color(0xFF101318) else Color.White
         )
     }
 }
@@ -608,14 +620,18 @@ private fun TrackLaneView(
     onDeleteClip: (Int) -> Unit,
     onAddAuto: (timeMs: Long, gainDb: Float) -> Unit
 ) {
-    val laneBg = if (selectedTrack) Color(0xFF1C2026) else Color(0xFF16191E)
+    val laneBrush = if (selectedTrack) {
+        Brush.verticalGradient(listOf(Color(0xFFC2C8D0), Color(0xFFB4BAC4)))
+    } else {
+        Brush.verticalGradient(listOf(Color(0xFFB8BEC7), Color(0xFFA9B0BA)))
+    }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(TrackLaneHeight)
-            .background(laneBg)
-            .border(0.6.dp, MetallicBorderSoft)
+            .background(laneBrush)
+            .border(0.7.dp, Color(0xFF7D8591))
             .pointerInput(toolMode, pxPerMs, track.id) {
                 detectTapGestures { offset ->
                     val ms = (offset.x / pxPerMs).toLong().coerceAtLeast(0L)
@@ -630,13 +646,13 @@ private fun TrackLaneView(
                 }
             }
     ) {
-        // Subtle vertical bar gridlines
+        // Crisp darker metallic bar gridlines
         Canvas(modifier = Modifier.fillMaxSize()) {
             val barMs = (60000f / bpm.coerceIn(50f, 220f)) * 4f
             var t = 0f
             while (t <= totalDurationMs) {
                 val x = t * pxPerMs
-                drawLine(Color(0xFF252932), Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
+                drawLine(Color(0xFF8B93A0), Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
                 t += barMs
             }
         }
@@ -728,12 +744,15 @@ private fun DraggableDawClipView(
             .height(TrackLaneHeight - 6.dp)
             .clip(RoundedCornerShape(5.dp))
             .background(
-                if (clip.muted) Color(0xFF2F3238).copy(alpha = 0.72f)
-                else baseColor.copy(alpha = if (selected) 0.32f else 0.22f)
+                when {
+                    clip.muted -> Brush.verticalGradient(listOf(Color(0xFF526071).copy(alpha = 0.85f), Color(0xFF3E4A58).copy(alpha = 0.85f)))
+                    clip.colorIndex == 0 -> Brush.verticalGradient(listOf(Color(0xFF0A6ED1), Color(0xFF0456B0)))
+                    else -> Brush.verticalGradient(listOf(baseColor.copy(alpha = 0.92f), baseColor.copy(alpha = 0.72f)))
+                }
             )
             .border(
                 width = if (selected) 1.6.dp else 1.dp,
-                color = if (selected) Color.White else baseColor.copy(alpha = 0.85f),
+                color = if (selected) Color(0xFFFFD54F) else Color.White.copy(alpha = 0.7f),
                 shape = RoundedCornerShape(5.dp)
             )
             .pointerInput(clip.id, toolMode) {
@@ -772,12 +791,16 @@ private fun DraggableDawClipView(
             )
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Clip Title Header Strip (sticky label keeps clip name visible during scroll!)
+            // Clip Title Header Strip (bright electric blue bar matching mockup!)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(15.dp)
-                    .background(if (clip.muted) Color(0xFF4A4E58) else baseColor.copy(alpha = 0.92f))
+                    .background(
+                        if (clip.muted) Color(0xFF334155)
+                        else if (clip.colorIndex == 0) Color(0xFF147CE5)
+                        else baseColor.copy(alpha = 0.98f)
+                    )
                     .padding(horizontal = 4.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
@@ -852,8 +875,8 @@ private fun DraggableDawClipView(
                         close()
                     }
 
-                    val waveAlpha = if (clip.muted) 0.24f else 0.72f
-                    val coreAlpha = if (clip.muted) 0.30f else 0.92f
+                    val waveAlpha = if (clip.muted) 0.28f else 0.85f
+                    val coreAlpha = if (clip.muted) 0.36f else 1.0f
                     drawPath(outerPath, color = Color.White.copy(alpha = waveAlpha))
                     drawPath(rmsPath, color = Color.White.copy(alpha = coreAlpha))
 
