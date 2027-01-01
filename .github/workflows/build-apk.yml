@@ -45,6 +45,16 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Install Android NDK 27 & CMake 3.22.1
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMGR="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMGR" ]; then
+            yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
+            [ -d "$SDK_DIR/ndk/27.2.12479018" ] || yes | "$SDKMGR" "ndk;27.2.12479018"
+            [ -d "$SDK_DIR/cmake/3.22.1" ] || yes | "$SDKMGR" "cmake;3.22.1"
+          fi
+
       - name: Build Debug APK
         run: |
           chmod +x gradlew || true
