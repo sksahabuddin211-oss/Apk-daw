@@ -163,11 +163,13 @@ fun DawMixerScreen(daw: MultitrackDawController) {
                     }
                 )
                 val sec = positionMs / 1000L
+                val iText = if (meters.masterIntegratedLufs <= -60f) "--" else "%.1f".format(meters.masterIntegratedLufs)
+                val tpText = if (meters.truePeakHoldDbtp <= -60f) "--" else "%.1f".format(meters.truePeakHoldDbtp)
                 Text(
-                    text = "%02d:%02d • LUFS ${if (meters.masterLufs <= -59f) "--" else "${"%.1f".format(meters.masterLufs)}"}".format(sec / 60, sec % 60),
+                    text = "%02d:%02d • I $iText LUFS • TP $tpText dBTP".format(sec / 60, sec % 60),
                     fontFamily = MonoFontFamily,
-                    fontSize = 8.sp,
-                    color = BrushedSilverDim
+                    fontSize = 7.8.sp,
+                    color = if (meters.truePeakHoldDbtp >= -0.05f) LedRecordRed else BrushedSilverDim
                 )
             }
 

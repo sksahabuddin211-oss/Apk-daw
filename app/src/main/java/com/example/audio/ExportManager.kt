@@ -11,11 +11,14 @@ import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileInputStream
 
+import kotlin.math.pow
+
 data class ExportResult(
     val internalFile: File,
     val savedLocationLabel: String,
     val shareUri: Uri,
-    val sizeBytes: Long
+    val sizeBytes: Long,
+    val loudnessReport: LoudnessReport = LoudnessReport()
 )
 
 object ExportManager {
@@ -28,26 +31,43 @@ object ExportManager {
     ): ExportResult {
         require(sourceWav.samples.isNotEmpty()) { "Audio buffer is empty — nothing to export" }
         var prepared = WavCodec.convertFormat(sourceWav, settings.sampleRate, settings.channels.count)
-        if (settings.normalize) {
-            prepared = DspEngine.process(
-                prepared,
-                DspChainParams(
-                    hpfEnabled = false,
-                    eqEnabled = false,
-                    noiseReductionEnabled = false,
-                    deEsserEnabled = false,
-                    compressorEnabled = false,
-                    saturationEnabled = false,
-                    exciterEnabled = false,
-                    reverbEnabled = false,
-                    delayEnabled = false,
-                    normalizeEnabled = true,
-                    normalizeTargetDb = -1.0f,
-                    limiterEnabled = true,
-                    limiterCeilingDb = -0.3f
-                )
+
+        val targetLufs = settings.loudnessTarget.targetLufs
+        if (targetLufs != null) {
+            val initial = Bs1770LoudnessMeter.measureWav(prepared)
+            if (initial.integratedLufs > -60f) {
+                val gainDb = (targetLufs - initial.integratedLufs).coerceIn(-24f, 18f)
+                val gainLin = 10.0.pow(gainDb / 20.0).toFloat()
+                val boosted = prepared.samples.copyOf()
+                for (i in boosted.indices) boosted[i] *= gainLin
+                prepared = WavData(boosted, prepared.sampleRate, prepared.channels, prepared.sourceBitDepth)
+            }
+            prepared = Bs1770LoudnessMeter.applyTruePeakGuard(
+                wav = prepared,
+                ceilingDbtp = settings.loudnessTarget.maxTruePeakDbtp,
+                fadeMs = 2.0f
+            )
+        } else if (settings.normalize) {
+            val initial = Bs1770LoudnessMeter.measureWav(prepared)
+            val targetTpLin = 10.0.pow(-1.0 / 20.0).toFloat()
+            val curTpLin = 10.0.pow(initial.peakHoldDbtp / 20.0).toFloat().coerceAtLeast(1e-5f)
+            val gainLin = (targetTpLin / curTpLin).coerceIn(0.05f, 12.0f)
+            val normalized = prepared.samples.copyOf()
+            for (i in normalized.indices) normalized[i] *= gainLin
+            prepared = Bs1770LoudnessMeter.applyTruePeakGuard(
+                wav = WavData(normalized, prepared.sampleRate, prepared.channels, prepared.sourceBitDepth),
+                ceilingDbtp = -1.0f,
+                fadeMs = 2.0f
+            )
+        } else if (settings.truePeakGuard) {
+            prepared = Bs1770LoudnessMeter.applyTruePeakGuard(
+                wav = prepared,
+                ceilingDbtp = -0.3f,
+                fadeMs = 2.0f
             )
         }
+
+        val finalReport = Bs1770LoudnessMeter.measureWav(prepared)
 
         val safeName = baseName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "kobir_export" }
         val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
@@ -55,7 +75,7 @@ object ExportManager {
         val outFile = File(exportDir, fileName)
 
         when (settings.format) {
-            ExportFormat.WAV -> WavCodec.writeWav(outFile, prepared, settings.bitDepth)
+            ExportFormat.WAV -> WavCodec.writeWav(outFile, prepared, settings.bitDepth, dither = settings.dither)
             ExportFormat.MP3 -> Mp3Encoder.encodeToFile(prepared, outFile, settings.mp3BitrateKbps)
         }
 
@@ -70,7 +90,8 @@ object ExportManager {
             internalFile = outFile,
             savedLocationLabel = publicLabel,
             shareUri = shareUri,
-            sizeBytes = outFile.length()
+            sizeBytes = outFile.length(),
+            loudnessReport = finalReport
         )
     }
 

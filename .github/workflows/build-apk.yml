@@ -26,21 +26,23 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Prepare debug keystore
+      - name: Prepare persistent signing keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
-            else
-              keytool -genkeypair -v \
-                -keystore debug.keystore \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA -keysize 2048 -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
-            fi
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "$DEBUG_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 -d > debug.keystore
+            echo "Loaded persistent keystore from GitHub Secret."
+          elif [ -f debug.keystore.base64 ]; then
+            tr -d ' \t\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
+            echo "Loaded persistent keystore from debug.keystore.base64."
+          elif [ ! -f debug.keystore ]; then
+            echo "::error::Missing debug.keystore.base64 and DEBUG_KEYSTORE_BASE64 secret! Refusing to generate a random key that would break in-place app updates."
+            exit 1
           fi
+          KS_SHA256="$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | awk '/SHA256:/{print $2; exit}' | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          echo "EXPECTED_CERT_SHA256=$KS_SHA256" >> "$GITHUB_ENV"
+          echo "Signing certificate SHA-256: $KS_SHA256"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -55,9 +57,13 @@ jobs:
             [ -d "$SDK_DIR/cmake/3.22.1" ] || yes | "$SDKMGR" "cmake;3.22.1"
           fi
 
-      - name: Build Optimized Release APK (re-signed for upgrade)
+      - name: Build Optimized Release APK (in-place upgrade safe)
         run: |
           chmod +x gradlew || true
+          export VERSION_CODE=$((100 + ${{ github.run_number }}))
+          export VERSION_NAME="1.0.${{ github.run_number }}"
+          echo "RELEASE_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "Building Kobir Studio v${VERSION_NAME} (versionCode=${VERSION_CODE})"
           TMP_KS=/tmp/ci-upload.jks
           rm -f "$TMP_KS"
           keytool -genkeypair -noprompt \
@@ -80,20 +86,33 @@ jobs:
           APKSIGNER="$(find "$SDK_DIR/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
           ZIPALIGN="$(find "$SDK_DIR/build-tools" -name zipalign -type f | sort -V | tail -n 1)"
           RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          cp "$RELEASE_APK" /tmp/kobir-stripped.apk
+          # Strip temporary upload v1 signature entries before zipalign + final re-sign
+          zip -d /tmp/kobir-stripped.apk 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' 'META-INF/MANIFEST.MF' || true
           if [ -n "$ZIPALIGN" ] && [ -x "$ZIPALIGN" ]; then
-            "$ZIPALIGN" -f -p 4 "$RELEASE_APK" /tmp/kobir-aligned.apk
+            "$ZIPALIGN" -f -p 4 /tmp/kobir-stripped.apk /tmp/kobir-aligned.apk
           else
-            cp "$RELEASE_APK" /tmp/kobir-aligned.apk
+            cp /tmp/kobir-stripped.apk /tmp/kobir-aligned.apk
           fi
           "$APKSIGNER" sign \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
             --ks debug.keystore \
             --ks-key-alias androiddebugkey \
             --ks-pass pass:android \
             --key-pass pass:android \
             --out KobirStudio.apk \
             /tmp/kobir-aligned.apk
-          "$APKSIGNER" verify KobirStudio.apk
-          rm -f /tmp/kobir-aligned.apk
+          VERIFY_OUT="$("$APKSIGNER" verify --print-certs KobirStudio.apk)"
+          echo "$VERIFY_OUT"
+          ACTUAL_SHA256="$(echo "$VERIFY_OUT" | awk '/SHA-256 digest:/{print $NF; exit}' | tr '[:upper:]' '[:lower:]')"
+          if [ "$ACTUAL_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::APK cert SHA-256 ($ACTUAL_SHA256) does not match persistent keystore ($EXPECTED_CERT_SHA256)!"
+            exit 1
+          fi
+          echo "Verified in-place upgrade signature match: $ACTUAL_SHA256"
+          rm -f /tmp/kobir-stripped.apk /tmp/kobir-aligned.apk
           sha256sum KobirStudio.apk > SHA256SUMS.txt
 
       - name: Upload Kobir Studio APK
@@ -107,8 +126,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
-          name: Kobir Studio Latest APK
-          body: "Automated Release-optimized APK build (re-signed with project key for in-place upgrade) with SHA-256 verification."
+          name: "Kobir Studio v1.0.${{ github.run_number }} (code ${{ env.RELEASE_CODE }})"
+          body: |
+            Automated Release-optimized APK build (auto-incremented versionCode, clean v1+v2+v3 signature).
+            Persistent Signing Cert SHA-256: `${{ env.EXPECTED_CERT_SHA256 }}`
           files: |
             KobirStudio.apk
             SHA256SUMS.txt

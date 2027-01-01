@@ -15,6 +15,7 @@ import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 object WavCodec {
@@ -121,7 +122,27 @@ object WavCodec {
         )
     }
 
-    fun writeWav(file: File, wav: WavData, bitDepth: BitDepth = BitDepth.PCM_16) {
+    // Fast deterministic XorShift32 PRNG for zero-allocation TPDF triangular dithering
+    private inline fun nextTpdf(seedRef: IntArray): Float {
+        var x = seedRef[0]
+        x = x xor (x shl 13)
+        x = x xor (x ushr 17)
+        x = x xor (x shl 5)
+        val u1 = ((x ushr 8) and 0xFFFFFF) / 16777216.0f
+        x = x xor (x shl 13)
+        x = x xor (x ushr 17)
+        x = x xor (x shl 5)
+        val u2 = ((x ushr 8) and 0xFFFFFF) / 16777216.0f
+        seedRef[0] = x
+        return (u1 - u2) // Triangular PDF in [-1, +1] LSB
+    }
+
+    fun writeWav(
+        file: File,
+        wav: WavData,
+        bitDepth: BitDepth = BitDepth.PCM_16,
+        dither: Boolean = true
+    ) {
         file.parentFile?.mkdirs()
         val bytesPerSample = if (bitDepth == BitDepth.PCM_24) 3 else 2
         val dataSize = wav.samples.size * bytesPerSample
@@ -131,20 +152,31 @@ object WavCodec {
             channels = wav.channels,
             bitsPerSample = bitDepth.bits
         )
+        val rng = intArrayOf(0x6D2B79F5)
         FileOutputStream(file).use { fos ->
             BufferedOutputStream(fos, 65536).use { out ->
                 out.write(header)
                 val buffer = ByteArray(16384 * bytesPerSample)
                 var outIdx = 0
                 for (s in wav.samples) {
-                    val clamped = s.coerceIn(-1f, 1f)
+                    val safe = if (s.isFinite()) s else 0f
+                    val clamped = safe.coerceIn(-1f, 1f)
                     if (bitDepth == BitDepth.PCM_24) {
-                        val intVal = (clamped * 8388607f).toInt().coerceIn(-8388608, 8388607)
+                        var scaled = clamped * 8388607f
+                        // Apply 1 LSB TPDF dither only on non-silent audio so silence remains bit-clean
+                        if (dither && abs(clamped) > 1e-7f) {
+                            scaled += nextTpdf(rng) * 0.5f
+                        }
+                        val intVal = scaled.roundToInt().coerceIn(-8388608, 8388607)
                         buffer[outIdx++] = (intVal and 0xFF).toByte()
                         buffer[outIdx++] = ((intVal ushr 8) and 0xFF).toByte()
                         buffer[outIdx++] = ((intVal ushr 16) and 0xFF).toByte()
                     } else {
-                        val shortVal = (clamped * 32767f).toInt().coerceIn(-32768, 32767)
+                        var scaled = clamped * 32767f
+                        if (dither && abs(clamped) > 1e-6f) {
+                            scaled += nextTpdf(rng) * 0.5f
+                        }
+                        val shortVal = scaled.roundToInt().coerceIn(-32768, 32767)
                         buffer[outIdx++] = (shortVal and 0xFF).toByte()
                         buffer[outIdx++] = ((shortVal ushr 8) and 0xFF).toByte()
                     }
@@ -158,20 +190,30 @@ object WavCodec {
         }
     }
 
-    fun encodeWavBytes(wav: WavData, bitDepth: BitDepth = BitDepth.PCM_16): ByteArray {
+    fun encodeWavBytes(
+        wav: WavData,
+        bitDepth: BitDepth = BitDepth.PCM_16,
+        dither: Boolean = true
+    ): ByteArray {
         val bytesPerSample = if (bitDepth == BitDepth.PCM_24) 3 else 2
         val dataSize = wav.samples.size * bytesPerSample
         val baos = ByteArrayOutputStream(44 + dataSize)
         baos.write(buildWavHeader(dataSize, wav.sampleRate, wav.channels, bitDepth.bits))
+        val rng = intArrayOf(0x6D2B79F5)
         for (s in wav.samples) {
-            val clamped = s.coerceIn(-1f, 1f)
+            val safe = if (s.isFinite()) s else 0f
+            val clamped = safe.coerceIn(-1f, 1f)
             if (bitDepth == BitDepth.PCM_24) {
-                val intVal = (clamped * 8388607f).toInt().coerceIn(-8388608, 8388607)
+                var scaled = clamped * 8388607f
+                if (dither && abs(clamped) > 1e-7f) scaled += nextTpdf(rng) * 0.5f
+                val intVal = scaled.roundToInt().coerceIn(-8388608, 8388607)
                 baos.write(intVal and 0xFF)
                 baos.write((intVal ushr 8) and 0xFF)
                 baos.write((intVal ushr 16) and 0xFF)
             } else {
-                val shortVal = (clamped * 32767f).toInt().coerceIn(-32768, 32767)
+                var scaled = clamped * 32767f
+                if (dither && abs(clamped) > 1e-6f) scaled += nextTpdf(rng) * 0.5f
+                val shortVal = scaled.roundToInt().coerceIn(-32768, 32767)
                 baos.write(shortVal and 0xFF)
                 baos.write((shortVal ushr 8) and 0xFF)
             }
@@ -249,20 +291,35 @@ object WavCodec {
     fun resample(wav: WavData, targetSampleRate: Int): WavData {
         if (wav.sampleRate == targetSampleRate || wav.frameCount <= 1) return wav
         val ratio = wav.sampleRate.toDouble() / targetSampleRate.toDouble()
-        val newFrames = ((wav.frameCount - 1) / ratio).toInt().coerceAtLeast(1)
-        val out = FloatArray(newFrames * wav.channels)
+        val lastIdx = wav.frameCount - 1
+        val newFrames = (lastIdx / ratio).toInt().coerceAtLeast(1)
+        val ch = wav.channels
+        val out = FloatArray(newFrames * ch)
+        val src = wav.samples
         for (i in 0 until newFrames) {
             val srcPos = i * ratio
-            val idx0 = srcPos.toInt().coerceIn(0, wav.frameCount - 1)
-            val idx1 = (idx0 + 1).coerceIn(0, wav.frameCount - 1)
-            val frac = (srcPos - idx0).toFloat()
-            for (ch in 0 until wav.channels) {
-                val v0 = wav.samples[idx0 * wav.channels + ch]
-                val v1 = wav.samples[idx1 * wav.channels + ch]
-                out[i * wav.channels + ch] = v0 + (v1 - v0) * frac
+            val idx1 = srcPos.toInt().coerceIn(0, lastIdx)
+            val idx0 = (idx1 - 1).coerceAtLeast(0)
+            val idx2 = (idx1 + 1).coerceAtMost(lastIdx)
+            val idx3 = (idx1 + 2).coerceAtMost(lastIdx)
+            val t = (srcPos - idx1).toFloat()
+            val t2 = t * t
+            val t3 = t2 * t
+            for (c in 0 until ch) {
+                val y0 = src[idx0 * ch + c]
+                val y1 = src[idx1 * ch + c]
+                val y2 = src[idx2 * ch + c]
+                val y3 = src[idx3 * ch + c]
+                // 4-point Catmull-Rom cubic interpolation for cleaner highs & lower aliasing
+                val a0 = -0.5f * y0 + 1.5f * y1 - 1.5f * y2 + 0.5f * y3
+                val a1 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3
+                val a2 = -0.5f * y0 + 0.5f * y2
+                val a3 = y1
+                val s = a0 * t3 + a1 * t2 + a2 * t + a3
+                out[i * ch + c] = if (s.isFinite()) s.coerceIn(-1f, 1f) else 0f
             }
         }
-        return WavData(out, targetSampleRate, wav.channels, wav.sourceBitDepth)
+        return WavData(out, targetSampleRate, ch, wav.sourceBitDepth)
     }
 
     fun extractWaveformBars(samples: FloatArray, barCount: Int = 140): List<Float> {

@@ -51,6 +51,7 @@ import com.example.audio.BitDepth
 import com.example.audio.ChannelMode
 import com.example.audio.ExportFormat
 import com.example.audio.ExportSettings
+import com.example.audio.LoudnessTarget
 import com.example.ui.theme.MonoFontFamily
 
 /**
@@ -74,6 +75,8 @@ fun DawExportDialog(
     var channels by remember { mutableStateOf(ChannelMode.STEREO) }
     var mp3Bitrate by remember { mutableIntStateOf(320) }
     var normalize by remember { mutableStateOf(false) }
+    var loudnessTarget by remember { mutableStateOf(LoudnessTarget.STREAMING_14) }
+    var dither by remember { mutableStateOf(true) }
 
     val durSec = (durationMs / 1000L).coerceAtLeast(0L)
     val durText = "%02d:%02d".format(durSec / 60L, durSec % 60L)
@@ -205,18 +208,47 @@ fun DawExportDialog(
                     }
                 }
 
-                // Normalize toggle
+                // Loudness Target (BS.1770-4) & TPDF Dither
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text("LOUDNESS", fontFamily = MonoFontFamily, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFF222832), modifier = Modifier.width(62.dp))
+                    LoudnessTarget.entries.forEach { target ->
+                        SilverOptionPill(
+                            label = target.label,
+                            selected = loudnessTarget == target,
+                            activeColor = Color(0xFF0A74DA)
+                        ) {
+                            loudnessTarget = target
+                            if (target != LoudnessTarget.OFF) normalize = false
+                        }
+                    }
+                }
+
+                // Peak Normalize + TPDF Dither row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("NORMALIZE (-1.0 dBTP)", fontFamily = MonoFontFamily, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFF222832))
-                        SilverOptionPill(if (normalize) "ON" else "OFF", normalize, activeColor = Color(0xFF16A34A)) { normalize = !normalize }
+                        Text("PEAK NORM", fontFamily = MonoFontFamily, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF222832))
+                        SilverOptionPill(if (normalize) "-1 dBTP" else "OFF", normalize, activeColor = Color(0xFF16A34A)) {
+                            normalize = !normalize
+                            if (normalize) loudnessTarget = LoudnessTarget.OFF
+                        }
+                        if (format == ExportFormat.WAV) {
+                            SilverOptionPill(if (dither) "TPDF ON" else "DITHER OFF", dither, activeColor = Color(0xFF7C3AED)) {
+                                dither = !dither
+                            }
+                        }
                     }
                     if (isExporting) {
                         Text("RENDERING ${(exportProgress * 100).toInt()}%", fontFamily = MonoFontFamily, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0A74DA))
+                    } else {
+                        Text("4x TP SAFE • 2ms FADE", fontFamily = MonoFontFamily, fontSize = 7.sp, fontWeight = FontWeight.Bold, color = Color(0xFF334155))
                     }
                 }
 
@@ -243,7 +275,17 @@ fun DawExportDialog(
                     ) {
                         onExportMaster(
                             title,
-                            ExportSettings(format, sampleRate, bitDepth, channels, mp3Bitrate, normalize),
+                            ExportSettings(
+                                format = format,
+                                sampleRate = sampleRate,
+                                bitDepth = bitDepth,
+                                channels = channels,
+                                mp3BitrateKbps = mp3Bitrate,
+                                normalize = normalize,
+                                loudnessTarget = loudnessTarget,
+                                truePeakGuard = true,
+                                dither = dither
+                            ),
                             false
                         )
                     }
@@ -265,7 +307,17 @@ fun DawExportDialog(
                     ) {
                         onExportMaster(
                             title,
-                            ExportSettings(format, sampleRate, bitDepth, channels, mp3Bitrate, normalize),
+                            ExportSettings(
+                                format = format,
+                                sampleRate = sampleRate,
+                                bitDepth = bitDepth,
+                                channels = channels,
+                                mp3BitrateKbps = mp3Bitrate,
+                                normalize = normalize,
+                                loudnessTarget = loudnessTarget,
+                                truePeakGuard = true,
+                                dither = dither
+                            ),
                             true
                         )
                     }

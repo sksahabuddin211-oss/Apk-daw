@@ -1575,7 +1575,10 @@ class MultitrackDawController(
                 withContext(Dispatchers.IO) { WavCodec.writeWav(file, stereo, BitDepth.PCM_16) }
                 onSaveMasterTake(safeTitle, file, stereo)
                 _exportProgress.value = 1f
-                onToast("Exported ${settings.format.label} (${exportRes.sizeBytes / 1024} KB)")
+                val lr = exportRes.loudnessReport
+                val iText = if (lr.integratedLufs <= -60f) "--" else "%.1f".format(lr.integratedLufs)
+                val tpText = if (lr.peakHoldDbtp <= -60f) "--" else "%.2f".format(lr.peakHoldDbtp)
+                onToast("Rendered ${settings.format.label} • I $iText LUFS • TP $tpText dBTP (${exportRes.sizeBytes / 1024} KB)")
                 onComplete?.invoke(exportRes.savedLocationLabel)
                 if (shareAfter) {
                     ExportManager.shareExport(appContext, exportRes.shareUri, settings.format.mimeType, safeTitle)

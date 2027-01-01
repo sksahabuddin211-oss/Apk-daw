@@ -56,6 +56,7 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
     private val maxEndMsRef = AtomicLong(16000L)
     private val playFrameRef = AtomicLong(0L)
     private val declickPending = AtomicBoolean(true)
+    private val loudnessResetPending = AtomicBoolean(false)
     private val isPlayingFlag = AtomicBoolean(false)
 
     private val _isPlaying = MutableStateFlow(false)
@@ -140,13 +141,30 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
         if (isPlayingFlag.get()) pause() else play()
     }
 
+    fun resetLoudnessMeter() {
+        loudnessResetPending.set(true)
+        _meters.value = _meters.value.copy(
+            masterLufs = -70f,
+            masterShortTermLufs = -70f,
+            masterIntegratedLufs = -70f,
+            masterLraLu = 0f,
+            truePeakDbtp = -70f,
+            truePeakHoldDbtp = -70f
+        )
+    }
+
     private class MeterStaging(maxChunk: Int) {
         val ready = AtomicBoolean(false)
         val audioCopy = FloatArray(maxChunk * 2)
         var sampleCount = 0
         var chunk = 0
         var posMs = 0L
-        var mLufs = -60f
+        var mLufs = -70f
+        var stLufs = -70f
+        var iLufs = -70f
+        var lraLu = 0f
+        var truePeakDbtp = -70f
+        var truePeakHoldDbtp = -70f
         var masterPeakL = 0f
         var masterPeakR = 0f
         var masterGrDb = 0f
@@ -169,7 +187,7 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
             countSamples: Int,
             frames: Int,
             positionMs: Long,
-            lufsDb: Float,
+            loudness: LoudnessReport,
             mode: DawLatencyMode,
             meters: MixBlockMeters
         ) {
@@ -177,7 +195,12 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
             sampleCount = countSamples
             chunk = frames
             posMs = positionMs
-            mLufs = lufsDb
+            mLufs = loudness.momentaryLufs
+            stLufs = loudness.shortTermLufs
+            iLufs = loudness.integratedLufs
+            lraLu = loudness.loudnessRangeLu
+            truePeakDbtp = loudness.truePeakDbtp
+            truePeakHoldDbtp = loudness.peakHoldDbtp
             masterPeakL = meters.masterPeakL
             masterPeakR = meters.masterPeakR
             masterGrDb = meters.masterGrDb
@@ -313,13 +336,18 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                         masterPeakL = toDb(staging.masterPeakL),
                         masterPeakR = toDb(staging.masterPeakR),
                         masterLufs = staging.mLufs,
+                        masterShortTermLufs = staging.stLufs,
+                        masterIntegratedLufs = staging.iLufs,
+                        masterLraLu = staging.lraLu,
+                        truePeakDbtp = staging.truePeakDbtp,
+                        truePeakHoldDbtp = staging.truePeakHoldDbtp,
                         masterGrDb = staging.masterGrDb,
                         masterPhaseCorr = phaseCorr,
                         masterMidDb = midDb,
                         masterSideDb = sideDb,
                         masterSpectrumBins = cachedBins,
                         masterScopePoints = scopePts,
-                        isClipping = max(staging.masterPeakL, staging.masterPeakR) >= 0.99f,
+                        isClipping = staging.truePeakHoldDbtp >= -0.05f || max(staging.masterPeakL, staging.masterPeakR) >= 0.99f,
                         latencyMode = staging.latencyMode,
                         sidechainGrDb = staging.sidechainGrDb,
                         auxRevDuckDb = staging.auxRevDuckDb,
@@ -381,7 +409,7 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
             }
 
             val state = MultitrackMixerState(sr.toFloat(), isLive = true)
-            val lufs = LufsTracker()
+            val lufs = Bs1770LoudnessMeter(sr)
             val outFloat = FloatArray(maxChunk * 2)
             val outPcm = if (useNativeAAudio || useFloat) ShortArray(0) else ShortArray(maxChunk * 2)
             var meterTick = 0
@@ -509,8 +537,10 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                     val next = frame + chunk
                     playFrameRef.set(next)
 
-                    val dt = chunk.toFloat() / sr
-                    val mLufs = lufs.update(meterOut.masterRms, dt)
+                    if (loudnessResetPending.compareAndSet(true, false)) {
+                        lufs.reset()
+                    }
+                    lufs.processStereoBlock(outFloat, chunk)
                     meterTick++
                     val emitEvery = when {
                         chunk <= 64 -> 22
@@ -536,7 +566,7 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                             countSamples = sampleCount,
                             frames = chunk,
                             positionMs = (next * 1000L) / sr,
-                            lufsDb = mLufs,
+                            loudness = lufs.snapshot(),
                             mode = curMode,
                             meters = meterOut
                         )
@@ -999,12 +1029,39 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                         }
 
                         val g = clipGain * fadeG
-                        val l0 = samples[b0]
-                        val l1 = samples[b1]
-                        val sL = (l0 + (l1 - l0) * frac) * g
-                        val r0 = if (cCh >= 2 && b0 + 1 < sampleLen) samples[b0 + 1] else l0
-                        val r1 = if (cCh >= 2 && b1 + 1 < sampleLen) samples[b1 + 1] else l1
-                        val sR = (r0 + (r1 - r0) * frac) * g
+                        val sL: Float
+                        val sR: Float
+                        if (!isLive && rateRatio != 1.0 && srcFrames >= 4) {
+                            // Offline Render: 4-point Catmull-Rom cubic interpolation for cleaner highs
+                            val i0 = (idx0 - 1).coerceAtLeast(0)
+                            val i2 = (idx0 + 2).coerceAtMost(srcFrames - 1)
+                            val bM1 = i0 * cCh
+                            val b2 = i2 * cCh
+                            val t = frac
+                            val t2 = t * t
+                            val t3 = t2 * t
+                            val ly0 = samples[bM1]; val ly1 = samples[b0]; val ly2 = samples[b1]; val ly3 = samples[b2]
+                            val la0 = -0.5f * ly0 + 1.5f * ly1 - 1.5f * ly2 + 0.5f * ly3
+                            val la1 = ly0 - 2.5f * ly1 + 2.0f * ly2 - 0.5f * ly3
+                            val la2 = -0.5f * ly0 + 0.5f * ly2
+                            sL = (la0 * t3 + la1 * t2 + la2 * t + ly1) * g
+                            if (cCh >= 2 && bM1 + 1 < sampleLen && b0 + 1 < sampleLen && b1 + 1 < sampleLen && b2 + 1 < sampleLen) {
+                                val ry0 = samples[bM1 + 1]; val ry1 = samples[b0 + 1]; val ry2 = samples[b1 + 1]; val ry3 = samples[b2 + 1]
+                                val ra0 = -0.5f * ry0 + 1.5f * ry1 - 1.5f * ry2 + 0.5f * ry3
+                                val ra1 = ry0 - 2.5f * ry1 + 2.0f * ry2 - 0.5f * ry3
+                                val ra2 = -0.5f * ry0 + 0.5f * ry2
+                                sR = (ra0 * t3 + ra1 * t2 + ra2 * t + ry1) * g
+                            } else {
+                                sR = sL
+                            }
+                        } else {
+                            val l0 = samples[b0]
+                            val l1 = samples[b1]
+                            sL = (l0 + (l1 - l0) * frac) * g
+                            val r0 = if (cCh >= 2 && b0 + 1 < sampleLen) samples[b0 + 1] else l0
+                            val r1 = if (cCh >= 2 && b1 + 1 < sampleLen) samples[b1 + 1] else l1
+                            sR = (r0 + (r1 - r0) * frac) * g
+                        }
                         scratchL[i] += if (sL.isFinite()) sL else 0f
                         scratchR[i] += if (sR.isFinite()) sR else 0f
                     }

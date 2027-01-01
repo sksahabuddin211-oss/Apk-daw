@@ -34,7 +34,10 @@ data class ExportSettings(
     val bitDepth: BitDepth = BitDepth.PCM_24,
     val channels: ChannelMode = ChannelMode.MONO,
     val mp3BitrateKbps: Int = 256,
-    val normalize: Boolean = false
+    val normalize: Boolean = false,
+    val loudnessTarget: LoudnessTarget = LoudnessTarget.OFF,
+    val truePeakGuard: Boolean = true,
+    val dither: Boolean = true
 )
 
 /**

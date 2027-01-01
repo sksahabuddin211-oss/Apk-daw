@@ -170,10 +170,6 @@ fun DawMasteringScreen(daw: MultitrackDawController) {
         }
     } else {
         // MAIN 10-SLOT CUSTOM MASTER PLUGIN CHAIN
-        val peakMax = max(meters.masterPeakL, meters.masterPeakR)
-        val lufsText = if (meters.masterLufs <= -58f) "--.-" else "${"%.1f".format(meters.masterLufs)}"
-        val peakText = if (peakMax <= -58f) "--.-" else "${"%.1f".format(peakMax)}"
-
         Column(modifier = Modifier.fillMaxSize().background(Color(0xFF16191F))) {
             // Brushed Silver Top Bar
             Row(
@@ -261,29 +257,29 @@ fun DawMasteringScreen(daw: MultitrackDawController) {
                     }
                 }
 
-                // Right: Recessed Meter & Output Gain Strip
+                // Right: Precision BS.1770-4 Meter & Output Gain Strip
                 Column(
                     modifier = Modifier
-                        .width(126.dp)
+                        .width(152.dp)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(10.dp))
                         .background(Brush.verticalGradient(listOf(Color(0xFF262A32), Color(0xFF16191E))))
                         .border(1.2.dp, Color(0xFF565E6B), RoundedCornerShape(10.dp))
-                        .padding(8.dp),
+                        .padding(7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.SpaceBetween
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("LUFS", fontFamily = MonoFontFamily, fontSize = 7.5.sp, color = Color(0xFF94A3B8))
-                        Text(lufsText, fontFamily = MonoFontFamily, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFF60A5FA))
-                        Text("PEAK $peakText dB", fontFamily = MonoFontFamily, fontSize = 7.5.sp, color = if (peakMax >= -0.3f) LedRecordRed else LedGreenSafe)
-                    }
+                    com.example.ui.components.PrecisionLoudnessPanel(
+                        meters = meters,
+                        onReset = { daw.engine.resetLoudnessMeter() },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     DualLedLadderMeter(
                         peakDbL = meters.masterPeakL,
                         peakDbR = meters.masterPeakR,
                         stereo = true,
-                        segments = 18,
-                        modifier = Modifier.width(34.dp).weight(1f).padding(vertical = 6.dp)
+                        segments = 16,
+                        modifier = Modifier.width(34.dp).weight(1f).padding(vertical = 2.dp)
                     )
                     Text("OUT ${if (masterGainDb > 0) "+" else ""}${"%.1f".format(masterGainDb)} dB", fontFamily = MonoFontFamily, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = Color.White)
                     ProHorizontalSlider(
