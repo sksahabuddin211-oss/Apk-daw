@@ -229,11 +229,16 @@ void ClarityAiDsp::setSampleRate(double sr) noexcept {
 void ClarityAiDsp::reset() noexcept {
     std::memset(&chL_, 0, sizeof(chL_));
     std::memset(&chR_, 0, sizeof(chR_));
+    std::memset(dryDelayL_, 0, sizeof(dryDelayL_));
+    std::memset(dryDelayR_, 0, sizeof(dryDelayR_));
     for (int k = 0; k < kBins; ++k) {
-        chL_.noiseFloor[k] = chR_.noiseFloor[k] = 0.002f;
+        chL_.noiseFloor[k] = chR_.noiseFloor[k] = 0.05f;
         chL_.prevGain[k] = chR_.prevGain[k] = 1.0f;
     }
+    dryDelayIdx_ = 0;
+    bootstrapHops_ = 0;
     hopPos_ = 0;
+    smoothBypass_ = 0.0f;
     vadActive_ = false;
     aiActivity_ = 0.0f;
 }
@@ -280,32 +285,42 @@ void ClarityAiDsp::analyzeAndMask(Ch& ch, float amount, int model, const float* 
     fftInPlace(ch.re, ch.im, false);
 
     const float* weights = (model == 1) ? wDeep_ : (model == 2 ? wEco_ : wBroad_);
-    const float noiseAggr = (model == 1) ? 2.15f : (model == 2 ? 1.35f : 1.65f);
-    const float floorGain = (model == 1) ? 0.04f : (model == 2 ? 0.14f : 0.08f);
-    const float smoothAlpha = (model == 1) ? 0.72f : 0.65f;
+    const float noiseAggr = (model == 1) ? (2.2f + amount * 2.2f) : (model == 2 ? (1.4f + amount * 1.4f) : (1.7f + amount * 1.8f));
+    const float floorGain = (model == 1) ? 0.02f : (model == 2 ? 0.10f : 0.05f);
+    const float smoothAlpha = (model == 1) ? 0.68f : 0.62f;
 
     float totalE = 1e-6f, speechE = 0.0f, avgSupp = 0.0f;
+    const bool isBoot = bootstrapHops_ < 6;
+
     for (int k = 0; k < kBins; ++k) {
         const float mag = std::sqrt(ch.re[k] * ch.re[k] + ch.im[k] * ch.im[k]);
         ch.mag[k] = mag;
         totalE += mag;
 
         float nf = ch.noiseFloor[k];
-        if (mag < nf) nf = nf * 0.78f + mag * 0.22f;
-        else nf = nf * 0.9965f + mag * 0.0035f;
-        ch.noiseFloor[k] = std::max(0.0005f, std::min(nf, 2.0f));
+        if (isBoot && mag > 1e-4f) {
+            // Fast initial noise floor lock within ~16ms so Clarity AI responds immediately
+            nf = nf * 0.55f + std::min(mag * 0.55f, 8.0f) * 0.45f;
+        } else if (mag < nf) {
+            nf = nf * 0.65f + mag * 0.35f;
+        } else if (mag < nf * 2.6f) {
+            nf = nf * 0.980f + mag * 0.020f;
+        } else {
+            nf = nf * 0.9985f + mag * 0.0015f;
+        }
+        ch.noiseFloor[k] = clampf(nf, 0.001f, 64.0f);
 
         float g;
         if (sharedMask) {
             g = sharedMask[k];
         } else {
-            const float snr = clampf(mag / (ch.noiseFloor[k] * noiseAggr + 1e-5f), 0.0f, 20.0f);
-            const float x = (snr * weights[k] - 1.35f) * 2.4f + ch.hidden[k] * 0.65f - 0.15f;
+            const float snr = clampf(mag / (ch.noiseFloor[k] * noiseAggr + 1e-4f), 0.0f, 16.0f);
+            const float x = (snr * weights[k] - 1.25f) * 2.6f + ch.hidden[k] * 0.60f - 0.10f;
             const float h = 1.0f / (1.0f + std::exp(-clampf(x, -16.0f, 16.0f)));
             ch.hidden[k] = h;
             const float target = clampf(floorGain + (1.0f - floorGain) * h, floorGain, 1.0f);
             const float blended = 1.0f - amount * (1.0f - target);
-            g = ch.prevGain[k] * smoothAlpha + blended * (1.0f - smoothAlpha);
+            g = clampf(ch.prevGain[k] * smoothAlpha + blended * (1.0f - smoothAlpha), floorGain, 1.0f);
             ch.prevGain[k] = g;
         }
         if (k >= 2 && k <= 48) speechE += mag * g;
@@ -320,7 +335,7 @@ void ClarityAiDsp::analyzeAndMask(Ch& ch, float amount, int model, const float* 
             ch.im[mirror] *= g;
         }
     }
-    vadActive_ = (speechE / totalE) > 0.35f && totalE > 0.04f;
+    vadActive_ = (speechE / totalE) > 0.35f && totalE > 0.25f;
     aiActivity_ = clampf(avgSupp / static_cast<float>(kBins), 0.0f, 1.0f);
 
     fftInPlace(ch.re, ch.im, true);
@@ -342,12 +357,21 @@ float ClarityAiDsp::processBlock(float* l, float* r, int count, float amount, in
     float inPk = 0.0f, outPk = 0.0f, remPk = 0.0f;
 
     for (int i = 0; i < count; ++i) {
-        const float dryL = l[i], dryR = r[i];
-        const float ip = std::max(std::fabs(dryL), std::fabs(dryR));
+        const float rawL = std::isfinite(l[i]) ? l[i] : 0.0f;
+        const float rawR = std::isfinite(r[i]) ? r[i] : 0.0f;
+        const float ip = std::max(std::fabs(rawL), std::fabs(rawR));
         if (ip > inPk) inPk = ip;
 
-        chL_.inRing[kHop + hopPos_] = dryL;
-        chR_.inRing[kHop + hopPos_] = dryR;
+        // Read latency-aligned dry sample (exact 256-sample STFT delay) BEFORE overwriting
+        const float alignedDryL = dryDelayL_[dryDelayIdx_];
+        const float alignedDryR = dryDelayR_[dryDelayIdx_];
+        dryDelayL_[dryDelayIdx_] = rawL;
+        dryDelayR_[dryDelayIdx_] = rawR;
+        if (++dryDelayIdx_ >= kFft) dryDelayIdx_ = 0;
+
+        // Feed incoming sample into upper hop of analysis ring; read completed COLA wet sample
+        chL_.inRing[kHop + hopPos_] = rawL;
+        chR_.inRing[kHop + hopPos_] = rawR;
         float wetL = chL_.outRing[hopPos_];
         float wetR = chR_.outRing[hopPos_];
 
@@ -355,14 +379,16 @@ float ClarityAiDsp::processBlock(float* l, float* r, int count, float amount, in
         smoothBypass_ += (targetBypass - smoothBypass_) * 0.006f;
 
         if (++hopPos_ >= kHop) {
-            analyzeAndMask(chL_, smoothAmt_, model, nullptr);
-            analyzeAndMask(chR_, smoothAmt_, model, doubleMode ? nullptr : chL_.prevGain);
-            std::memmove(chL_.inRing, chL_.inRing + kHop, kHop * sizeof(float));
-            std::memmove(chR_.inRing, chR_.inRing + kHop, kHop * sizeof(float));
+            // Shift output ring FIRST so analyzeAndMask finishes summing the two halves EXACTLY (COLA == 1.0!)
             std::memmove(chL_.outRing, chL_.outRing + kHop, kHop * sizeof(float));
             std::memmove(chR_.outRing, chR_.outRing + kHop, kHop * sizeof(float));
             std::memset(chL_.outRing + kHop, 0, kHop * sizeof(float));
             std::memset(chR_.outRing + kHop, 0, kHop * sizeof(float));
+            analyzeAndMask(chL_, smoothAmt_, model, nullptr);
+            analyzeAndMask(chR_, smoothAmt_, model, doubleMode ? nullptr : chL_.prevGain);
+            if (bootstrapHops_ < 16) bootstrapHops_++;
+            std::memmove(chL_.inRing, chL_.inRing + kHop, kHop * sizeof(float));
+            std::memmove(chR_.inRing, chR_.inRing + kHop, kHop * sizeof(float));
             hopPos_ = 0;
         }
 
@@ -371,14 +397,17 @@ float ClarityAiDsp::processBlock(float* l, float* r, int count, float amount, in
         wetL = mid + side;
         wetR = mid - side;
 
-        const float rm = std::max(std::fabs(dryL - wetL), std::fabs(dryR - wetR));
+        const float rm = std::max(std::fabs(alignedDryL - wetL), std::fabs(alignedDryR - wetR));
         if (rm > remPk) remPk = rm;
 
         const float bm = auditionOrig ? 0.0f : smoothBypass_;
-        const float oL = dryL * (1.0f - bm) + wetL * bm;
-        const float oR = dryR * (1.0f - bm) + wetR * bm;
-        const float sL = std::isfinite(oL) ? clampf(oL, -1.2f, 1.2f) : 0.0f;
-        const float sR = std::isfinite(oR) ? clampf(oR, -1.2f, 1.2f) : 0.0f;
+        float oL = alignedDryL * (1.0f - bm) + wetL * bm;
+        float oR = alignedDryR * (1.0f - bm) + wetR * bm;
+        // Transparent soft-clip guard prevents digital overs during heavy transients
+        if (std::fabs(oL) > 0.90f) oL = static_cast<float>(fastTanh(oL * 1.05) / 1.05);
+        if (std::fabs(oR) > 0.90f) oR = static_cast<float>(fastTanh(oR * 1.05) / 1.05);
+        const float sL = std::isfinite(oL) ? clampf(oL, -0.99f, 0.99f) : 0.0f;
+        const float sR = std::isfinite(oR) ? clampf(oR, -0.99f, 0.99f) : 0.0f;
         l[i] = sL; r[i] = sR;
         const float op = std::max(std::fabs(sL), std::fabs(sR));
         if (op > outPk) outPk = op;

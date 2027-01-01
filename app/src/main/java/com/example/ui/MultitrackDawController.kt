@@ -1490,13 +1490,16 @@ class MultitrackDawController(
         }
         if (_isExporting.value) return
         _isExporting.value = true
+        _exportProgress.value = 0.05f
         engine.pause()
         scope.launch {
             var exportedCount = 0
             try {
                 val stamp = SimpleDateFormat("MMM d HH:mm", Locale.US).format(Date())
                 val dir = File(appContext.filesDir, "recordings").apply { mkdirs() }
-                for (t in nonEmpty) {
+                val totalStems = nonEmpty.size.coerceAtLeast(1)
+                for ((idx, t) in nonEmpty.withIndex()) {
+                    _exportProgress.value = (idx.toFloat() / totalStems).coerceIn(0.05f, 0.95f)
                     val stemTracks = _tracks.value.map { it.copy(solo = it.id == t.id, muted = it.id != t.id) }
                     val wav = withContext(Dispatchers.IO) {
                         MultitrackDawEngine.renderMixdown(
@@ -1517,12 +1520,14 @@ class MultitrackDawController(
                     withContext(Dispatchers.IO) { WavCodec.writeWav(file, wav, BitDepth.PCM_16) }
                     onSaveMasterTake("Stem: ${t.name}", file, wav)
                     exportedCount++
+                    _exportProgress.value = (exportedCount.toFloat() / totalStems).coerceIn(0.05f, 1f)
                 }
                 onToast("Exported $exportedCount stem WAV file(s) to Library")
             } catch (e: Exception) {
                 onToast("Stem export failed: ${e.localizedMessage ?: "error"}")
             } finally {
                 _isExporting.value = false
+                _exportProgress.value = 0f
             }
         }
     }

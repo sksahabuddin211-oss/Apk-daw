@@ -138,6 +138,7 @@ private class PluginSlotState(val type: DawPluginType, sr: Float) {
     private val vintageVerbEngine = if (type == DawPluginType.KOBIR_VINTAGE_VERB) KobirVintageVerbEngine(srD) else null
     private val hDelayEngine = if (type == DawPluginType.KOBIR_H_DELAY) KobirHDelayEngine(srD) else null
     private val masterLevelEngine = if (type == DawPluginType.KOBIR_MASTER_LEVEL) KobirMasterLevelEngine(srD) else null
+    private val proRackEngine = KobirProRackCatalog.specFor(type)?.let { KobirProRackEngine(it.kind, srD) }
 
     fun release() {
         proQEngine?.release()
@@ -148,6 +149,7 @@ private class PluginSlotState(val type: DawPluginType, sr: Float) {
         vintageVerbEngine?.release()
         hDelayEngine?.release()
         masterLevelEngine?.release()
+        proRackEngine?.release()
     }
 
     fun processWithCrossfade(
@@ -246,6 +248,13 @@ private class PluginSlotState(val type: DawPluginType, sr: Float) {
                 eng.setSampleRate(d)
                 KobirV2Store.liveMasterLevel[pluginId] = eng
                 eng.processBlock(left, right, count, KobirV2Store.masterLevel.current(pluginId))
+            }
+            else -> {
+                val eng = proRackEngine ?: return 0f
+                eng.setSampleRate(d)
+                KobirProRackStore.liveEngines[pluginId] = eng
+                val state = KobirProRackStore.current(eng.kind, pluginId)
+                eng.processBlock(left, right, count, state)
             }
         }
     }

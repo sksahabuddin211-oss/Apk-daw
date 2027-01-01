@@ -11,6 +11,8 @@ add_library(kobir_audio SHARED
     kobir_proq_jni.cpp
     kobir_v2_dsp.cpp
     kobir_v2_jni.cpp
+    kobir_pro_rack_dsp.cpp
+    kobir_pro_rack_jni.cpp
 )
 
 target_compile_options(kobir_audio PRIVATE

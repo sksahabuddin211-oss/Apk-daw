@@ -48,6 +48,7 @@ import com.example.audio.DawFxPlugin
 import com.example.audio.DawMasterFx
 import com.example.audio.DawPluginType
 import com.example.audio.DawTrack
+import com.example.audio.KobirProRackCatalog
 import com.example.ui.theme.BrushedSilverBright
 import com.example.ui.theme.BrushedSilverDim
 import com.example.ui.theme.CyanStudio
@@ -72,6 +73,7 @@ private fun pluginAccent(type: DawPluginType): Color = when (type) {
     DawPluginType.KOBIR_VINTAGE_VERB -> Color(0xFFF97316)
     DawPluginType.KOBIR_H_DELAY -> Color(0xFFFACC15)
     DawPluginType.KOBIR_MASTER_LEVEL -> Color(0xFF4ADE80)
+    else -> Color(KobirProRackCatalog.specFor(type)?.theme?.accentArgb ?: 0xFF38BDF8L)
 }
 
 /**

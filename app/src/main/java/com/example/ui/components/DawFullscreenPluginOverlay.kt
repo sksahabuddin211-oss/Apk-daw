@@ -173,6 +173,7 @@ fun DawFullscreenPluginOverlay(
                 DawPluginType.KOBIR_VINTAGE_VERB -> KobirVintageVerbFace(pluginId = activePluginId)
                 DawPluginType.KOBIR_H_DELAY -> KobirHDelayFace(pluginId = activePluginId)
                 DawPluginType.KOBIR_MASTER_LEVEL -> KobirMasterLevelFace(pluginId = activePluginId)
+                else -> KobirProRackFace(pluginId = activePluginId, pluginType = activeType)
             }
         }
     }

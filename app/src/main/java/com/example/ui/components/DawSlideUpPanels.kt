@@ -45,6 +45,7 @@ import com.example.audio.DawMeterSnapshot
 import com.example.audio.DawPluginType
 import com.example.audio.DawTrack
 import com.example.audio.HDelaySyncMode
+import com.example.audio.KobirProRackCatalog
 import com.example.audio.KobirV2Store
 import com.example.audio.NativeAudioStatus
 import com.example.audio.VocalChainPreset
@@ -72,6 +73,7 @@ fun slideUpPluginAccent(type: DawPluginType): Color = when (type) {
     DawPluginType.KOBIR_VINTAGE_VERB -> Color(0xFFC084FC)
     DawPluginType.KOBIR_H_DELAY -> Color(0xFF60A5FA)
     DawPluginType.KOBIR_MASTER_LEVEL -> Color(0xFF4ADE80)
+    else -> Color(KobirProRackCatalog.specFor(type)?.theme?.accentArgb ?: 0xFF38BDF8L)
 }
 
 /**

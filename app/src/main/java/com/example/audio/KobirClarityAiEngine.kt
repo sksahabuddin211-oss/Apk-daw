@@ -50,6 +50,10 @@ class KobirClarityAiEngine(private var sr: Double = 48000.0) {
 
     private val chL = ChannelState(fftSize, bins)
     private val chR = ChannelState(fftSize, bins)
+    private val dryDelayL = FloatArray(fftSize)
+    private val dryDelayR = FloatArray(fftSize)
+    private var dryDelayIdx = 0
+    private var bootstrapHops = 0
     private var hopPos = 0
 
     // Pre-computed spectral voice prior weights for the 3 distinct neural model profiles
@@ -101,12 +105,15 @@ class KobirClarityAiEngine(private var sr: Double = 48000.0) {
     fun resetState() {
         if (nativeHandle != 0L) KobirV2NativeBridge.resetClarityAi(nativeHandle)
         for (k in 0 until bins) {
-            chL.noiseFloor[k] = 0.002f; chR.noiseFloor[k] = 0.002f
+            chL.noiseFloor[k] = 0.05f; chR.noiseFloor[k] = 0.05f
             chL.prevGain[k] = 1f; chR.prevGain[k] = 1f
             chL.hiddenState[k] = 0f; chR.hiddenState[k] = 0f
         }
         chL.inRing.fill(0f); chL.outRing.fill(0f)
         chR.inRing.fill(0f); chR.outRing.fill(0f)
+        dryDelayL.fill(0f); dryDelayR.fill(0f)
+        dryDelayIdx = 0
+        bootstrapHops = 0
         hopPos = 0
     }
 
@@ -215,14 +222,14 @@ class KobirClarityAiEngine(private var sr: Double = 48000.0) {
             st.mag[k] = mag
             totalEnergy += mag
 
-            // Adaptive minimum-statistics noise estimator (fast drop, slow rise)
+            // Adaptive minimum-statistics noise estimator (fast bootstrap + proper FFT mag range)
             val curNoise = st.noiseFloor[k]
-            st.noiseFloor[k] = if (mag < curNoise) {
-                curNoise * 0.75f + mag * 0.25f
-            } else {
-                val rise = if (mag < curNoise * 2.2f) 0.012f else 0.0012f
-                (curNoise * (1f - rise) + mag * rise).coerceAtLeast(1e-5f)
-            }
+            st.noiseFloor[k] = when {
+                bootstrapHops < 6 && mag > 1e-4f -> curNoise * 0.55f + min(mag * 0.55f, 8f) * 0.45f
+                mag < curNoise -> curNoise * 0.65f + mag * 0.35f
+                mag < curNoise * 2.6f -> (curNoise * 0.980f + mag * 0.020f)
+                else -> (curNoise * 0.9985f + mag * 0.0015f)
+            }.coerceIn(0.001f, 64f)
 
             // Neural-style recurrent spectral gate using SNR + speech formant prior + neighbor context
             val g: Float = if (sharedMask != null) {
@@ -310,14 +317,20 @@ class KobirClarityAiEngine(private var sr: Double = 48000.0) {
         var remPk = 0f
 
         for (i in 0 until count) {
-            val dryL = l[i]
-            val dryR = r[i]
-            val ip = max(abs(dryL), abs(dryR))
+            val rawL = if (l[i].isFinite()) l[i] else 0f
+            val rawR = if (r[i].isFinite()) r[i] else 0f
+            val ip = max(abs(rawL), abs(rawR))
             if (ip > inPk) inPk = ip
 
+            val alignedDryL = dryDelayL[dryDelayIdx]
+            val alignedDryR = dryDelayR[dryDelayIdx]
+            dryDelayL[dryDelayIdx] = rawL
+            dryDelayR[dryDelayIdx] = rawR
+            if (++dryDelayIdx >= fftSize) dryDelayIdx = 0
+
             // Shift STFT hop sample
-            chL.inRing[hopSize + hopPos] = dryL
-            chR.inRing[hopSize + hopPos] = dryR
+            chL.inRing[hopSize + hopPos] = rawL
+            chR.inRing[hopSize + hopPos] = rawR
             var wetL = chL.outRing[hopPos]
             var wetR = chR.outRing[hopPos]
 
@@ -325,8 +338,15 @@ class KobirClarityAiEngine(private var sr: Double = 48000.0) {
             smoothBypassMix += (targetBypass - smoothBypassMix) * 0.006f
             hopPos++
             if (hopPos >= hopSize) {
+                // Shift outRing FIRST so analyzeAndMask finishes exact COLA overlap-add!
+                System.arraycopy(chL.outRing, hopSize, chL.outRing, 0, hopSize)
+                System.arraycopy(chR.outRing, hopSize, chR.outRing, 0, hopSize)
+                chL.outRing.fill(0f, hopSize, fftSize)
+                chR.outRing.fill(0f, hopSize, fftSize)
+
                 analyzeAndMask(chL, smoothAmount, state.model, null)
                 analyzeAndMask(chR, smoothAmount, state.model, if (doubleMode) null else chL.prevGain)
+                if (bootstrapHops < 16) bootstrapHops++
 
                 // Update compact UI visualization spectra
                 val step = (bins / specBins).coerceAtLeast(1)
@@ -340,13 +360,9 @@ class KobirClarityAiEngine(private var sr: Double = 48000.0) {
                     uiRemovedSpec[b] = uiRemovedSpec[b] * 0.55f + (mRm * 0.30f).coerceIn(0f, 1f) * 0.45f
                 }
 
-                // Overlap-add shift
+                // Shift input ring for next hop
                 System.arraycopy(chL.inRing, hopSize, chL.inRing, 0, hopSize)
                 System.arraycopy(chR.inRing, hopSize, chR.inRing, 0, hopSize)
-                System.arraycopy(chL.outRing, hopSize, chL.outRing, 0, hopSize)
-                System.arraycopy(chR.outRing, hopSize, chR.outRing, 0, hopSize)
-                chL.outRing.fill(0f, hopSize, fftSize)
-                chR.outRing.fill(0f, hopSize, fftSize)
                 hopPos = 0
             }
 
@@ -356,14 +372,14 @@ class KobirClarityAiEngine(private var sr: Double = 48000.0) {
             wetL = mid + side
             wetR = mid - side
 
-            val rm = max(abs(dryL - wetL), abs(dryR - wetR))
+            val rm = max(abs(alignedDryL - wetL), abs(alignedDryR - wetR))
             if (rm > remPk) remPk = rm
 
             val bm = if (state.auditionOriginal) 0f else smoothBypassMix
-            val outL = dryL * (1f - bm) + wetL * bm
-            val outR = dryR * (1f - bm) + wetR * bm
-            val safeL = if (outL.isFinite()) outL.coerceIn(-1.2f, 1.2f) else 0f
-            val safeR = if (outR.isFinite()) outR.coerceIn(-1.2f, 1.2f) else 0f
+            val outL = alignedDryL * (1f - bm) + wetL * bm
+            val outR = alignedDryR * (1f - bm) + wetR * bm
+            val safeL = if (outL.isFinite()) outL.coerceIn(-0.99f, 0.99f) else 0f
+            val safeR = if (outR.isFinite()) outR.coerceIn(-0.99f, 0.99f) else 0f
             l[i] = safeL; r[i] = safeR
             val op = max(abs(safeL), abs(safeR))
             if (op > outPk) outPk = op

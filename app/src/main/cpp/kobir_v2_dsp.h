@@ -89,9 +89,12 @@ private:
     float twCos_[kFft / 2]{};
     float twSin_[kFft / 2]{};
     float wBroad_[kBins]{}, wDeep_[kBins]{}, wEco_[kBins]{};
+    float dryDelayL_[kFft]{}, dryDelayR_[kFft]{};
+    int dryDelayIdx_ = 0;
+    int bootstrapHops_ = 0;
     Ch chL_, chR_;
     int hopPos_ = 0;
-    float smoothAmt_ = 0.0f, smoothBypass_ = 1.0f;
+    float smoothAmt_ = 0.0f, smoothBypass_ = 0.0f;
     bool vadActive_ = false;
     float aiActivity_ = 0.0f;
 };

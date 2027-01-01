@@ -50,9 +50,11 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import com.example.audio.AudioRouteSafety
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -170,6 +172,38 @@ fun KobirStudioApp(
         }
         if (activity.requestedOrientation != targetOrientation) {
             activity.requestedOrientation = targetOrientation
+        }
+    }
+
+    val dawPlaying by viewModel.daw.engine.isPlaying.collectAsStateWithLifecycle()
+    val playerPlaying by viewModel.player.isPlaying.collectAsStateWithLifecycle()
+    val anyAudioPlaying = dawPlaying || playerPlaying
+
+    val audioRouteSafety = remember(context, viewModel) {
+        AudioRouteSafety(context) { reason ->
+            if (viewModel.daw.engine.isPlaying.value) {
+                viewModel.daw.engine.pause()
+                viewModel.showMessage(reason)
+            }
+            if (viewModel.player.isPlaying.value) {
+                viewModel.player.pause()
+                viewModel.showMessage(reason)
+            }
+        }
+    }
+
+    DisposableEffect(audioRouteSafety) {
+        audioRouteSafety.register()
+        onDispose {
+            audioRouteSafety.unregister()
+        }
+    }
+
+    LaunchedEffect(anyAudioPlaying) {
+        if (anyAudioPlaying) {
+            audioRouteSafety.requestFocus()
+        } else {
+            audioRouteSafety.abandonFocus()
         }
     }
 

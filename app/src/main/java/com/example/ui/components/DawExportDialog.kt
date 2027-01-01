@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -82,7 +84,8 @@ fun DawExportDialog(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.84f)
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 580.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(Brush.verticalGradient(listOf(Color(0xFFDDE1E7), Color(0xFFB5BCC6))))
                 .border(1.5.dp, Color(0xFF5D6572), RoundedCornerShape(12.dp))
@@ -106,7 +109,8 @@ fun DawExportDialog(
                 }
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
+                        .minimumInteractiveComponentSize()
+                        .size(34.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(Color(0xFF232830))
                         .clickable(enabled = !isExporting, onClick = onDismiss)
@@ -148,13 +152,21 @@ fun DawExportDialog(
 
                 // Format + Channels Row
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Text("FORMAT", fontFamily = MonoFontFamily, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFF222832), modifier = Modifier.width(62.dp))
                         ExportFormat.entries.forEach { f ->
                             SilverOptionPill(f.label, format == f) { format = f }
                         }
                     }
-                    Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Text("CH", fontFamily = MonoFontFamily, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFF222832))
                         ChannelMode.entries.forEach { ch ->
                             SilverOptionPill(ch.label.uppercase(), channels == ch) { channels = ch }
@@ -272,6 +284,7 @@ private fun SilverOptionPill(
 ) {
     Box(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(5.dp))
             .background(
                 if (selected) activeColor else Color(0xFF262B34)
@@ -308,7 +321,8 @@ private fun ExportActionBtn(
 ) {
     Row(
         modifier = modifier
-            .height(38.dp)
+            .minimumInteractiveComponentSize()
+            .height(42.dp)
             .clip(RoundedCornerShape(7.dp))
             .background(if (enabled) bg else SolidColor(Color(0xFF6B7380)))
             .border(1.dp, if (enabled) border else Color(0xFF8C94A1), RoundedCornerShape(7.dp))

@@ -22,6 +22,7 @@ import com.example.audio.HDelayState
 import com.example.audio.HDelayStereoMode
 import com.example.audio.HDelaySyncMode
 import com.example.audio.KobirProQStore
+import com.example.audio.KobirProRackStore
 import com.example.audio.KobirV2Store
 import com.example.audio.MasterDitherMode
 import com.example.audio.MasterLevelState
@@ -41,6 +42,7 @@ import com.example.audio.ProQFftSize
 import com.example.audio.ProQFilterType
 import com.example.audio.ProQProcessingMode
 import com.example.audio.ProQState
+import com.example.audio.ProRackState
 import com.example.audio.TubeCl1bState
 import com.example.audio.VintageVerbAlgo
 import com.example.audio.VintageVerbColor
@@ -268,6 +270,7 @@ object DawProjectStore {
                 DawPluginType.KOBIR_VINTAGE_VERB -> pluginStates.put(key, encodeVintageVerb(KobirV2Store.vintageVerb.current(p.id)))
                 DawPluginType.KOBIR_H_DELAY -> pluginStates.put(key, encodeHDelay(KobirV2Store.hDelay.current(p.id)))
                 DawPluginType.KOBIR_MASTER_LEVEL -> pluginStates.put(key, encodeMasterLevel(KobirV2Store.masterLevel.current(p.id)))
+                else -> KobirProRackStore.bankFor(p.type)?.let { pluginStates.put(key, encodeProRack(it.current(p.id))) }
             }
         }
         pluginStates.put(
@@ -424,6 +427,7 @@ object DawProjectStore {
                     DawPluginType.KOBIR_VINTAGE_VERB -> KobirV2Store.vintageVerb.update(p.id) { decodeVintageVerb(obj) }
                     DawPluginType.KOBIR_H_DELAY -> KobirV2Store.hDelay.update(p.id) { decodeHDelay(obj) }
                     DawPluginType.KOBIR_MASTER_LEVEL -> KobirV2Store.masterLevel.update(p.id) { decodeMasterLevel(obj) }
+                    else -> KobirProRackStore.bankFor(p.type)?.update(p.id) { decodeProRack(obj, it) }
                 }
             }
             pStates.optJSONObject(KobirV2Store.AUX_REVERB_PLUGIN_ID.toString())?.let { obj ->
@@ -705,5 +709,28 @@ object DawProjectStore {
         quality = runCatching { MasterQualityMode.valueOf(o.optString("quality")) }.getOrDefault(MasterQualityMode.HIGH),
         standard = runCatching { MasterLufsStandard.valueOf(o.optString("standard")) }.getOrDefault(MasterLufsStandard.BS_1770_4),
         bypass = o.optBoolean("bypass", false)
+    )
+
+    private fun encodeProRack(s: ProRackState) = JSONObject().apply {
+        put("presetName", s.presetName)
+        put("p0", s.p0.toDouble()); put("p1", s.p1.toDouble()); put("p2", s.p2.toDouble()); put("p3", s.p3.toDouble())
+        put("p4", s.p4.toDouble()); put("p5", s.p5.toDouble()); put("p6", s.p6.toDouble()); put("p7", s.p7.toDouble())
+        put("mode", s.mode); put("flag0", s.flag0); put("flag1", s.flag1); put("bypass", s.bypass)
+    }
+
+    private fun decodeProRack(o: JSONObject, base: ProRackState) = ProRackState(
+        presetName = o.optString("presetName", base.presetName),
+        p0 = o.optDouble("p0", base.p0.toDouble()).toFloat(),
+        p1 = o.optDouble("p1", base.p1.toDouble()).toFloat(),
+        p2 = o.optDouble("p2", base.p2.toDouble()).toFloat(),
+        p3 = o.optDouble("p3", base.p3.toDouble()).toFloat(),
+        p4 = o.optDouble("p4", base.p4.toDouble()).toFloat(),
+        p5 = o.optDouble("p5", base.p5.toDouble()).toFloat(),
+        p6 = o.optDouble("p6", base.p6.toDouble()).toFloat(),
+        p7 = o.optDouble("p7", base.p7.toDouble()).toFloat(),
+        mode = o.optInt("mode", base.mode),
+        flag0 = o.optBoolean("flag0", base.flag0),
+        flag1 = o.optBoolean("flag1", base.flag1),
+        bypass = o.optBoolean("bypass", base.bypass)
     )
 }

@@ -26,6 +26,7 @@ object ExportManager {
         baseName: String,
         settings: ExportSettings
     ): ExportResult {
+        require(sourceWav.samples.isNotEmpty()) { "Audio buffer is empty — nothing to export" }
         var prepared = WavCodec.convertFormat(sourceWav, settings.sampleRate, settings.channels.count)
         if (settings.normalize) {
             prepared = DspEngine.process(
@@ -90,15 +91,22 @@ object ExportManager {
                 val resolver = context.contentResolver
                 val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
                 if (uri != null) {
-                    resolver.openOutputStream(uri)?.use { out ->
-                        FileInputStream(srcFile).use { input ->
-                            input.copyTo(out)
+                    try {
+                        val os = resolver.openOutputStream(uri)
+                            ?: error("Unable to open MediaStore output stream")
+                        os.use { out ->
+                            FileInputStream(srcFile).use { input ->
+                                input.copyTo(out)
+                            }
                         }
+                        values.clear()
+                        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        resolver.update(uri, values, null, null)
+                        "Music/KobirStudio/$displayName"
+                    } catch (e: Exception) {
+                        runCatching { resolver.delete(uri, null, null) }
+                        "App Storage/exports/$displayName"
                     }
-                    values.clear()
-                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                    resolver.update(uri, values, null, null)
-                    "Music/KobirStudio/$displayName"
                 } else {
                     "App Storage/exports/$displayName"
                 }
@@ -117,6 +125,10 @@ object ExportManager {
             putExtra(Intent.EXTRA_SUBJECT, title)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(intent, "Share $title"))
+        val chooser = Intent.createChooser(intent, "Share $title")
+        if (context !is android.app.Activity) {
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(chooser) }
     }
 }

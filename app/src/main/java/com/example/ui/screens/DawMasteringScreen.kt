@@ -60,6 +60,7 @@ import com.example.ui.components.KobirHDelayFace
 import com.example.ui.components.KobirMasterLevelFace
 import com.example.ui.components.KobirProDsFace
 import com.example.ui.components.KobirProQFace
+import com.example.ui.components.KobirProRackFace
 import com.example.ui.components.KobirTubeCl1bFace
 import com.example.ui.components.KobirVintageVerbFace
 import com.example.ui.components.ProHorizontalSlider
@@ -163,6 +164,7 @@ fun DawMasteringScreen(daw: MultitrackDawController) {
                     DawPluginType.KOBIR_VINTAGE_VERB -> KobirVintageVerbFace(pluginId = focusedPlugin.id)
                     DawPluginType.KOBIR_H_DELAY -> KobirHDelayFace(pluginId = focusedPlugin.id)
                     DawPluginType.KOBIR_MASTER_LEVEL -> KobirMasterLevelFace(pluginId = focusedPlugin.id)
+                    else -> KobirProRackFace(pluginId = focusedPlugin.id, pluginType = focusedPlugin.type)
                 }
             }
         }
