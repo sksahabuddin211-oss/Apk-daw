@@ -54,6 +54,7 @@ import com.example.audio.DawTrack
 import com.example.audio.HDelaySyncMode
 import com.example.audio.KobirV2Store
 import com.example.ui.MultitrackDawController
+import com.example.ui.components.AuxReverbBusPanel
 import com.example.ui.components.DualLedLadderMeter
 import com.example.ui.components.KobirHDelayFace
 import com.example.ui.components.KobirVintageVerbFace
@@ -101,6 +102,8 @@ fun DawMixerScreen(daw: MultitrackDawController) {
     val isPlaying by daw.engine.isPlaying.collectAsStateWithLifecycle()
     val positionMs by daw.engine.positionMs.collectAsStateWithLifecycle()
     val bpm by daw.bpm.collectAsStateWithLifecycle()
+    val detectedKey by daw.detectedKey.collectAsStateWithLifecycle()
+    val countInEnabled by daw.countInEnabled.collectAsStateWithLifecycle()
     val auxVerbState by KobirV2Store.vintageVerb.flow(KobirV2Store.AUX_REVERB_PLUGIN_ID).collectAsStateWithLifecycle()
     val auxDelayState by KobirV2Store.hDelay.flow(KobirV2Store.AUX_DELAY_PLUGIN_ID).collectAsStateWithLifecycle()
 
@@ -169,6 +172,44 @@ fun DawMixerScreen(daw: MultitrackDawController) {
             }
 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                // Detected BPM & Musical Key badge (auto-detected on beat import!)
+                detectedKey?.let { dk ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(Color(0xFF0E2936))
+                            .border(0.8.dp, Color(0xFF38BDF8), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 6.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "${bpm.roundToInt()} • ${dk.shortKeyLabel}",
+                            fontFamily = MonoFontFamily,
+                            fontSize = 7.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF7DD3FC)
+                        )
+                    }
+                }
+
+                // 4-Beat Count-In toggle for tight vocal punch-in recording
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (countInEnabled) Color(0xFF3B2406) else theme.rackWell)
+                        .border(0.8.dp, if (countInEnabled) Color(0xFFF59E0B) else theme.borderSoft, RoundedCornerShape(5.dp))
+                        .clickable { daw.toggleCountIn() }
+                        .padding(horizontal = 6.dp, vertical = 5.dp)
+                        .testTag("mixer_countin_btn")
+                ) {
+                    Text(
+                        text = if (countInEnabled) "CNT:4" else "CNT",
+                        fontFamily = MonoFontFamily,
+                        fontSize = 7.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (countInEnabled) Color(0xFFFCD34D) else BrushedSilverDim
+                    )
+                }
+
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(5.dp))
@@ -235,8 +276,10 @@ fun DawMixerScreen(daw: MultitrackDawController) {
         // Open the FULL flagship hardware plugin faceplate directly inside AUX REV / AUX DLY!
         when (auxSheet) {
             AuxEditorSheet.REVERB -> {
-                KobirVintageVerbFace(
-                    pluginId = KobirV2Store.AUX_REVERB_PLUGIN_ID,
+                AuxReverbBusPanel(
+                    daw = daw,
+                    masterFx = masterFx,
+                    duckGrDb = meters.auxRevDuckDb,
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 )
                 return@Column
@@ -276,6 +319,7 @@ fun DawMixerScreen(daw: MultitrackDawController) {
                     onPan = { p -> daw.updateTrack(t.id) { it.copy(pan = p) } },
                     onRevSend = { s -> daw.setTrackReverbSend(t.id, s) },
                     onDlySend = { s -> daw.setTrackDelaySend(t.id, s) },
+                    onToggleDuckTarget = { daw.toggleTrackSidechainTarget(t.id) },
                     onCycleOutputBus = {
                         val options = listOf<Int?>(null) + buses.map { it.id }
                         val idx = options.indexOf(t.outputBusId).coerceAtLeast(0)
@@ -394,10 +438,14 @@ fun DawMixerScreen(daw: MultitrackDawController) {
                     Text("VERB", fontFamily = MonoFontFamily, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = revAccent)
                 }
                 Text(
-                    text = "${auxVerbState.algo.label.take(10).uppercase()} • ${auxVerbState.color.label}",
+                    text = if (masterFx.auxReverbPlugins.isNotEmpty()) {
+                        "CUSTOM (${masterFx.activeAuxReverbPluginCount} FX)"
+                    } else {
+                        "${auxVerbState.algo.label.take(10).uppercase()} • ${auxVerbState.color.label}"
+                    },
                     fontFamily = MonoFontFamily,
                     fontSize = 6.5.sp,
-                    color = Color(0xFFFCD34D),
+                    color = if (masterFx.auxReverbPlugins.isNotEmpty()) Color(0xFFFDA4AF) else Color(0xFFFCD34D),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -537,17 +585,77 @@ fun DawMixerScreen(daw: MultitrackDawController) {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(5.dp))
-                            .background(if (masterFx.eqEnabled) CyanStudio else StudioRackWell)
-                            .clickable { daw.setMasterFx { it.copy(eqEnabled = !it.eqEnabled) } }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) { Text("EQ", fontFamily = MonoFontFamily, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = if (masterFx.eqEnabled) StudioVoid else BrushedSilverDim) }
+                            .background(if (masterFx.monoCheck) Color(0xFFF59E0B) else StudioRackWell)
+                            .border(0.7.dp, if (masterFx.monoCheck) Color(0xFFFDE68A) else MetallicBorderSoft, RoundedCornerShape(5.dp))
+                            .clickable { daw.toggleMonoCheck() }
+                            .padding(horizontal = 7.dp, vertical = 4.dp)
+                            .testTag("master_mono_check_btn")
+                    ) {
+                        Text(
+                            text = if (masterFx.monoCheck) "MONO" else "ST",
+                            fontFamily = MonoFontFamily,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (masterFx.monoCheck) StudioVoid else BrushedSilverDim
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(5.dp))
-                            .background(if (masterFx.compEnabled) LedGreenSafe else StudioRackWell)
-                            .clickable { daw.setMasterFx { it.copy(compEnabled = !it.compEnabled) } }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) { Text("CMP", fontFamily = MonoFontFamily, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = if (masterFx.compEnabled) StudioVoid else BrushedSilverDim) }
+                            .background(if (masterFx.smoothSidechainEnabled) Color(0xFF0EA5E9) else StudioRackWell)
+                            .border(0.7.dp, if (masterFx.smoothSidechainEnabled) Color(0xFF7DD3FC) else MetallicBorderSoft, RoundedCornerShape(5.dp))
+                            .clickable { daw.setMasterFx { it.copy(smoothSidechainEnabled = !it.smoothSidechainEnabled) } }
+                            .padding(horizontal = 7.dp, vertical = 4.dp)
+                            .testTag("master_smooth_sc_btn")
+                    ) {
+                        Text(
+                            text = if (masterFx.smoothSidechainEnabled) "SC ${"%.1f".format(meters.sidechainGrDb)}" else "SC",
+                            fontFamily = MonoFontFamily,
+                            fontSize = 7.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (masterFx.smoothSidechainEnabled) StudioVoid else BrushedSilverDim
+                        )
+                    }
+                }
+                if (masterFx.smoothSidechainEnabled) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0xFF0E2936))
+                                .clickable {
+                                    val next = when {
+                                        masterFx.smoothSidechainDepthDb < 2.2f -> 2.8f
+                                        masterFx.smoothSidechainDepthDb < 3.6f -> 4.2f
+                                        masterFx.smoothSidechainDepthDb < 5.5f -> 6.0f
+                                        else -> 1.8f
+                                    }
+                                    daw.setMasterFx { it.copy(smoothSidechainDepthDb = next) }
+                                }
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                        ) {
+                            Text("MAX:${"%.1f".format(masterFx.smoothSidechainDepthDb)}", fontFamily = MonoFontFamily, fontSize = 6.5.sp, color = Color(0xFF7DD3FC))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0xFF0E2936))
+                                .clickable {
+                                    val next = when {
+                                        masterFx.smoothSidechainBlend < 0.6f -> 0.72f
+                                        masterFx.smoothSidechainBlend < 0.85f -> 0.90f
+                                        else -> 0.45f
+                                    }
+                                    daw.setMasterFx { it.copy(smoothSidechainBlend = next) }
+                                }
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                        ) {
+                            Text("BLD:${(masterFx.smoothSidechainBlend * 100).roundToInt()}%", fontFamily = MonoFontFamily, fontSize = 6.5.sp, color = Color(0xFFBAE6FD))
+                        }
+                    }
                 }
 
                 Row(
@@ -598,6 +706,7 @@ private fun ConsoleChannelStrip(
     onPan: (Float) -> Unit,
     onRevSend: (Float) -> Unit,
     onDlySend: (Float) -> Unit,
+    onToggleDuckTarget: () -> Unit,
     onCycleOutputBus: () -> Unit,
     onToggleBusSend: (Int) -> Unit,
     onToggleMute: () -> Unit,
@@ -648,6 +757,26 @@ private fun ConsoleChannelStrip(
             Icon(Icons.Rounded.Equalizer, "FX", tint = if (fxCount > 0) CyanStudioSoft else BrushedSilverDim, modifier = Modifier.size(12.dp))
             Spacer(Modifier.width(3.dp))
             Text(if (fxCount > 0) "FX ($fxCount)" else "FX", fontFamily = MonoFontFamily, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = if (fxCount > 0) CyanStudioSoft else BrushedSilverDim)
+        }
+
+        // Smooth Blend Sidechain Duck Target toggle (mark Beat/Music tracks to blend smoothly under Vocal)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(4.dp))
+                .background(if (track.sidechainDuckTarget) Color(0xFF0C4A6E) else StudioRackWell)
+                .border(0.7.dp, if (track.sidechainDuckTarget) Color(0xFF38BDF8) else MetallicBorderSoft, RoundedCornerShape(4.dp))
+                .clickable(onClick = onToggleDuckTarget)
+                .padding(vertical = 2.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = if (track.sidechainDuckTarget) "DUCK: ON" else "DUCK",
+                fontFamily = MonoFontFamily,
+                fontSize = 6.8.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (track.sidechainDuckTarget) Color(0xFF7DD3FC) else BrushedSilverDim
+            )
         }
 
         // Direct Output Routing Selector (Master <-> Custom Buses!)

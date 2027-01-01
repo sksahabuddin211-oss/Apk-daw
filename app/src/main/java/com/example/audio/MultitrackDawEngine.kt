@@ -150,6 +150,9 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
         var masterPeakL = 0f
         var masterPeakR = 0f
         var masterGrDb = 0f
+        var sidechainGrDb = 0f
+        var auxRevDuckDb = 0f
+        var auxDlyDuckDb = 0f
         var latencyMode: DawLatencyMode = DawLatencyMode.BALANCED
         val trackPeaks = HashMap<Int, Float>(16)
         val trackPeakL = HashMap<Int, Float>(16)
@@ -178,6 +181,9 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
             masterPeakL = meters.masterPeakL
             masterPeakR = meters.masterPeakR
             masterGrDb = meters.masterGrDb
+            sidechainGrDb = meters.sidechainGrDb
+            auxRevDuckDb = meters.auxRevDuckDb
+            auxDlyDuckDb = meters.auxDlyDuckDb
             latencyMode = mode
             trackPeaks.clear(); trackPeaks.putAll(meters.trackPeaks)
             trackPeakL.clear(); trackPeakL.putAll(meters.trackPeakL)
@@ -314,7 +320,10 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                         masterSpectrumBins = cachedBins,
                         masterScopePoints = scopePts,
                         isClipping = max(staging.masterPeakL, staging.masterPeakR) >= 0.99f,
-                        latencyMode = staging.latencyMode
+                        latencyMode = staging.latencyMode,
+                        sidechainGrDb = staging.sidechainGrDb,
+                        auxRevDuckDb = staging.auxRevDuckDb,
+                        auxDlyDuckDb = staging.auxDlyDuckDb
                     )
                     val posMs = staging.posMs
                     staging.ready.set(false)
@@ -658,13 +667,17 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
         val masterPeakL: Float,
         val masterPeakR: Float,
         val masterRms: Float,
-        val masterGrDb: Float
+        val masterGrDb: Float,
+        val sidechainGrDb: Float = 0f,
+        val auxRevDuckDb: Float = 0f,
+        val auxDlyDuckDb: Float = 0f
     )
 
     private class MultitrackMixerState(private val sr: Float, private val isLive: Boolean = false) {
         private val trackFxChains = mutableMapOf<Int, TrackPluginChainState>()
         private val busFxChains = mutableMapOf<Int, TrackPluginChainState>()
         private val masterFxChain = TrackPluginChainState(sr)
+        private val auxReverbFxChain = TrackPluginChainState(sr)
         private val busBuffersL = Array(MAX_CUSTOM_BUSES) { FloatArray(2048) }
         private val busBuffersR = Array(MAX_CUSTOM_BUSES) { FloatArray(2048) }
         private val busSlotById = HashMap<Int, Int>(MAX_CUSTOM_BUSES)
@@ -686,12 +699,26 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
         private val sendAmts = FloatArray(MAX_CUSTOM_BUSES)
         private val sendPre = BooleanArray(MAX_CUSTOM_BUSES)
 
-        // Flagship AUX REV Send Bus — powered directly by KOBIR VINTAGE VERB (22-Algo 8-Ch FDN)
+        // Flagship AUX REV Send Bus — built-in VintageVerb fallback + Custom 10-slot FX chain!
         private val auxVintageVerb = KobirVintageVerbEngine(sr.toDouble())
         // Flagship AUX DLY Send Bus — powered directly by KOBIR H-DELAY (Stereo Analog/Digital)
         private val auxHDelay = KobirHDelayEngine(sr.toDouble())
         private var revTailBlocks = 0
         private var dlyTailBlocks = 0
+
+        // Smooth Blend Sidechain detector (350 Hz–3.8 kHz vocal-band cascade + soft-knee + max duck clamp)
+        private val scHpf = DoubleBiquad().apply { setHighPass(350.0, sr.toDouble(), 0.7071) }
+        private val scLpf = DoubleBiquad().apply { setLowPass(3800.0, sr.toDouble(), 0.7071) }
+        private var scEnv = 0.0
+        private var scSmoothGain = 1.0
+        private var revDuckEnv = 0.0
+        private var revDuckGain = 1.0
+        private var dlyDuckEnv = 0.0
+        private var dlyDuckGain = 1.0
+        private val scTrigBuf = FloatArray(2048)
+        private val duckGainBuf = FloatArray(2048)
+        private val revDuckBuf = FloatArray(2048)
+        private val dlyDuckBuf = FloatArray(2048)
 
         // Automatic Plugin Delay Compensation (PDC) — lazily allocated ONLY when latent plugin is active
         private val maxPdcSamples = 2048
@@ -746,6 +773,7 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
             for (chain in busFxChains.values) chain.release()
             busFxChains.clear()
             masterFxChain.release()
+            auxReverbFxChain.release()
             auxVintageVerb.release()
             auxHDelay.release()
             pdcBufL.clear()
@@ -838,6 +866,77 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                 }
             }
 
+            // Pre-build smooth vocal-band sidechain envelope from the trigger track (if enabled)
+            var sidechainGrDbBlock = 0f
+            val scActive = masterFx.smoothSidechainEnabled && masterFx.smoothSidechainDepthDb > 0.05f && masterFx.smoothSidechainBlend > 0.01f
+            val scSourceId = if (scActive) {
+                masterFx.smoothSidechainSourceTrackId
+                    ?: tracks.firstOrNull { !it.sidechainDuckTarget && it.name.contains("vox", ignoreCase = true) || (!it.sidechainDuckTarget && it.name.contains("vocal", ignoreCase = true)) }?.id
+                    ?: tracks.firstOrNull { !it.sidechainDuckTarget }?.id
+            } else null
+            if (scActive && scSourceId != null) {
+                val srcTrack = tracks.firstOrNull { it.id == scSourceId && !it.muted && it.id !in mutedOverrideIds }
+                scTrigBuf.fill(0f, 0, n)
+                if (srcTrack != null && srcTrack.clips.isNotEmpty()) {
+                    val bStart = (startFrame * 1000L) / sr.toLong()
+                    val bEnd = ((startFrame + n) * 1000L) / sr.toLong() + 1L
+                    val srcGain = DspEngine.dbToLinear(srcTrack.gainDb.coerceIn(-36f, 12f))
+                    for (clip in srcTrack.clips) {
+                        if (clip.muted || clip.endMs < bStart || clip.startMs > bEnd) continue
+                        val cSrc = clip.wav
+                        val cSr = cSrc.sampleRate.toFloat()
+                        val cCh = cSrc.channels.coerceAtLeast(1)
+                        val srcFrames = cSrc.frameCount
+                        val samples = cSrc.samples
+                        val clipStartFrame = ((clip.startMs * sr) / 1000f).toLong()
+                        val clipTrimInFrame = ((clip.trimInMs * cSr) / 1000f).toDouble()
+                        val activeFrames = ((clip.activeDurationMs * sr) / 1000f).toLong().coerceAtLeast(1L)
+                        val rateRatio = (cSr / sr).toDouble()
+                        val cGain = DspEngine.dbToLinear(clip.gainDb.coerceIn(-24f, 18f)) * srcGain
+                        for (i in 0 until n) {
+                            val rel = (startFrame + i) - clipStartFrame
+                            if (rel < 0L || rel >= activeFrames) continue
+                            val idx = (clipTrimInFrame + rel.toDouble() * rateRatio).toInt()
+                            if (idx < 0 || idx >= srcFrames) continue
+                            val base = idx * cCh
+                            if (base >= samples.size) continue
+                            val mono = if (cCh >= 2 && base + 1 < samples.size) (samples[base] + samples[base + 1]) * 0.5f else samples[base]
+                            scTrigBuf[i] += mono * cGain
+                        }
+                    }
+                }
+                val attC = exp(-1.0 / (masterFx.smoothSidechainAttackMs.coerceIn(5f, 120f) * 0.001 * sr))
+                val relC = exp(-1.0 / (masterFx.smoothSidechainReleaseMs.coerceIn(60f, 700f) * 0.001 * sr))
+                val maxDuckDb = masterFx.smoothSidechainDepthDb.coerceIn(0.5f, 8.0f).toDouble()
+                val blend = masterFx.smoothSidechainBlend.coerceIn(0f, 1f).toDouble()
+                var minScG = 1.0
+                for (i in 0 until n) {
+                    val bp = abs(scLpf.process(scHpf.process(scTrigBuf[i].toDouble())))
+                    scEnv = if (bp > scEnv) attC * scEnv + (1.0 - attC) * bp else relC * scEnv + (1.0 - relC) * bp
+                    val lvlDb = 20.0 * log10(max(scEnv, 1e-5))
+                    val over = lvlDb - (-26.0)
+                    // Silky 8 dB soft-knee curve clamped cleanly to maxDuckDb (never over-ducks!)
+                    val duckDb = when {
+                        over <= -4.0 -> 0.0
+                        over >= 4.0 -> min(maxDuckDb, over * 0.42)
+                        else -> {
+                            val t = (over + 4.0) / 8.0
+                            min(maxDuckDb, t * t * 4.0 * 0.42)
+                        }
+                    }
+                    val targetG = DspEngine.dbToLinear(-duckDb.toFloat()).toDouble()
+                    val blendedG = 1.0 - (1.0 - targetG) * blend
+                    scSmoothGain += (blendedG - scSmoothGain) * 0.08
+                    if (scSmoothGain < minScG) minScG = scSmoothGain
+                    duckGainBuf[i] = scSmoothGain.toFloat()
+                }
+                sidechainGrDbBlock = (20.0 * log10(max(minScG, 1e-3))).toFloat().coerceAtMost(0f)
+            } else {
+                scEnv = 0.0
+                scSmoothGain = 1.0
+            }
+
+            // Order tracks so non-duck targets mix cleanly, duck targets receive smooth duckGainBuf!
             for (t in tracks) {
                 val audible = !t.muted && t.id !in mutedOverrideIds && (!anySolo || t.solo)
                 if (!audible || t.clips.isEmpty()) {
@@ -960,6 +1059,7 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                     val startMsA = (startFrame * 1000f) / sr
                     autoCur = DspEngine.dbToLinear(evalAutomationDb(t.automationPoints, startMsA, sr))
                 }
+                val isDuckTarget = scActive && t.sidechainDuckTarget && t.id != scSourceId
                 for (i in 0 until n) {
                     val autoG = if (hasAuto) {
                         if ((i and 15) == 0) {
@@ -972,10 +1072,11 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                         autoCur += autoStep
                         g
                     } else 1f
+                    val scG = if (isDuckTarget) duckGainBuf[i] else 1f
                     val preL = scratchL[i]
                     val preR = scratchR[i]
-                    val outL = preL * tGain * panL * autoG
-                    val outR = preR * tGain * panR * autoG
+                    val outL = preL * tGain * panL * autoG * scG
+                    val outR = preR * tGain * panR * autoG * scG
 
                     // Flexible direct output routing: Master Stereo Out OR target custom Bus!
                     if (directBusSlot != null) {
@@ -1067,42 +1168,113 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                 busPeakR[bus.id] = pkR
             }
 
-            // Shared AUX REVERB Send Bus — skip heavy 8-Ch FDN completely when idle & tail finished!
+            // Shared AUX REVERB Send Bus — Custom ANY-plugin chain OR built-in VintageVerb + Ducking Tail!
+            var auxRevDuckDbBlock = 0f
             val revRetGain = masterFx.reverbReturnGain.coerceIn(0f, 1f)
             if (hasRevSend && revRetGain > 0.005f) {
-                revTailBlocks = ((sr * 3.5f) / n.coerceAtLeast(1)).toInt().coerceAtLeast(16)
+                revTailBlocks = ((sr * 3.8f) / n.coerceAtLeast(1)).toInt().coerceAtLeast(16)
             }
             if (revRetGain > 0.005f && revTailBlocks > 0) {
-                val vvState = KobirV2Store.vintageVerb.current(KobirV2Store.AUX_REVERB_PLUGIN_ID)
-                if (!vvState.bypass) {
-                    auxVintageVerb.processBlock(revSendL, revSendR, n, vvState)
+                // Capture dry vocal send envelope BEFORE reverb for smooth cinematic Ducking Tail
+                if (masterFx.reverbDuckEnabled && masterFx.reverbDuckDepthDb > 0.1f) {
+                    val rAtt = exp(-1.0 / (0.018 * sr))
+                    val rRel = exp(-1.0 / (masterFx.reverbDuckReleaseMs.coerceIn(60f, 800f) * 0.001 * sr))
+                    val maxRDuck = masterFx.reverbDuckDepthDb.coerceIn(0f, 10f).toDouble()
+                    var minRG = 1.0
                     for (i in 0 until n) {
-                        mixL[i] += revSendL[i] * revRetGain
-                        mixR[i] += revSendR[i] * revRetGain
+                        val pk = max(abs(revSendL[i]), abs(revSendR[i])).toDouble()
+                        revDuckEnv = if (pk > revDuckEnv) rAtt * revDuckEnv + (1.0 - rAtt) * pk else rRel * revDuckEnv + (1.0 - rRel) * pk
+                        val dDb = min(maxRDuck, max(0.0, 20.0 * log10(max(revDuckEnv, 1e-5)) + 28.0) * 0.45)
+                        val tg = DspEngine.dbToLinear(-dDb.toFloat()).toDouble()
+                        revDuckGain += (tg - revDuckGain) * 0.08
+                        if (revDuckGain < minRG) minRG = revDuckGain
+                        revDuckBuf[i] = revDuckGain.toFloat()
+                    }
+                    auxRevDuckDbBlock = (20.0 * log10(max(minRG, 1e-3))).toFloat().coerceAtMost(0f)
+                } else {
+                    revDuckGain = 1.0
+                    revDuckBuf.fill(1f, 0, n)
+                }
+
+                val useCustomRevChain = masterFx.auxReverbPlugins.isNotEmpty()
+                if (useCustomRevChain) {
+                    auxReverbFxChain.processBlock(
+                        left = revSendL,
+                        right = revSendR,
+                        count = n,
+                        plugins = masterFx.auxReverbPlugins,
+                        legacyEq = DawTrackFx(),
+                        bpm = bpm
+                    )
+                    pluginGrDb.putAll(auxReverbFxChain.lastPluginGrDb)
+                    pluginOutDb.putAll(auxReverbFxChain.lastPluginOutDb)
+                    for (i in 0 until n) {
+                        val g = revRetGain * revDuckBuf[i]
+                        mixL[i] += revSendL[i] * g
+                        mixR[i] += revSendR[i] * g
                     }
                     if (!hasRevSend) revTailBlocks--
                 } else {
-                    revTailBlocks = 0
+                    val vvState = KobirV2Store.vintageVerb.current(KobirV2Store.AUX_REVERB_PLUGIN_ID)
+                    if (!vvState.bypass) {
+                        auxVintageVerb.processBlock(revSendL, revSendR, n, vvState)
+                        for (i in 0 until n) {
+                            val g = revRetGain * revDuckBuf[i]
+                            mixL[i] += revSendL[i] * g
+                            mixR[i] += revSendR[i] * g
+                        }
+                        if (!hasRevSend) revTailBlocks--
+                    } else {
+                        revTailBlocks = 0
+                    }
                 }
+            } else {
+                revDuckEnv = 0.0
+                revDuckGain = 1.0
             }
 
-            // Shared AUX DELAY Send Bus — skip stereo delay completely when idle & tail finished!
+            // Shared AUX DELAY Send Bus — smooth Ducking Tail blooms gracefully in vocal pauses!
+            var auxDlyDuckDbBlock = 0f
             val dlyRetGain = masterFx.delayReturnGain.coerceIn(0f, 1f)
             if (hasDlySend && dlyRetGain > 0.005f) {
-                dlyTailBlocks = ((sr * 3.0f) / n.coerceAtLeast(1)).toInt().coerceAtLeast(16)
+                dlyTailBlocks = ((sr * 3.2f) / n.coerceAtLeast(1)).toInt().coerceAtLeast(16)
             }
             if (dlyRetGain > 0.005f && dlyTailBlocks > 0) {
+                if (masterFx.delayDuckEnabled && masterFx.delayDuckDepthDb > 0.1f) {
+                    val dAtt = exp(-1.0 / (0.016 * sr))
+                    val dRel = exp(-1.0 / (masterFx.delayDuckReleaseMs.coerceIn(60f, 900f) * 0.001 * sr))
+                    val maxDDuck = masterFx.delayDuckDepthDb.coerceIn(0f, 10f).toDouble()
+                    var minDG = 1.0
+                    for (i in 0 until n) {
+                        val pk = max(abs(dlySendL[i]), abs(dlySendR[i])).toDouble()
+                        dlyDuckEnv = if (pk > dlyDuckEnv) dAtt * dlyDuckEnv + (1.0 - dAtt) * pk else dRel * dlyDuckEnv + (1.0 - dRel) * pk
+                        val dDb = min(maxDDuck, max(0.0, 20.0 * log10(max(dlyDuckEnv, 1e-5)) + 28.0) * 0.48)
+                        val tg = DspEngine.dbToLinear(-dDb.toFloat()).toDouble()
+                        dlyDuckGain += (tg - dlyDuckGain) * 0.08
+                        if (dlyDuckGain < minDG) minDG = dlyDuckGain
+                        dlyDuckBuf[i] = dlyDuckGain.toFloat()
+                    }
+                    auxDlyDuckDbBlock = (20.0 * log10(max(minDG, 1e-3))).toFloat().coerceAtMost(0f)
+                } else {
+                    dlyDuckGain = 1.0
+                    dlyDuckBuf.fill(1f, 0, n)
+                }
+
                 val hdState = KobirV2Store.hDelay.current(KobirV2Store.AUX_DELAY_PLUGIN_ID)
                 if (!hdState.bypass) {
                     auxHDelay.processBlock(dlySendL, dlySendR, n, hdState, bpm)
                     for (i in 0 until n) {
-                        mixL[i] += dlySendL[i] * dlyRetGain
-                        mixR[i] += dlySendR[i] * dlyRetGain
+                        val g = dlyRetGain * dlyDuckBuf[i]
+                        mixL[i] += dlySendL[i] * g
+                        mixR[i] += dlySendR[i] * g
                     }
                     if (!hasDlySend) dlyTailBlocks--
                 } else {
                     dlyTailBlocks = 0
                 }
+            } else {
+                dlyDuckEnv = 0.0
+                dlyDuckGain = 1.0
             }
 
             // Synthesized Metronome Click Track
@@ -1157,12 +1329,20 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
             var minLimG = 1f
             var sumSq = 0.0
 
+            val targetMWidth = if (masterFx.monoCheck) 0f else masterFx.stereoWidth.coerceIn(0f, 2f)
             for (i in 0 until n) {
                 smoothMasterGain += (targetMGain - smoothMasterGain) * 0.01f
+                smoothMasterWidth += (targetMWidth - smoothMasterWidth) * 0.01f
                 var l = mixL[i] * smoothMasterGain
                 var r = mixR[i] * smoothMasterGain
                 if (!l.isFinite()) l = 0f
                 if (!r.isFinite()) r = 0f
+                if (abs(smoothMasterWidth - 1f) > 0.002f) {
+                    val mid = (l + r) * 0.5f
+                    val side = (l - r) * 0.5f * smoothMasterWidth
+                    l = mid + side
+                    r = mid - side
+                }
                 // Gentle analog soft-knee before limiter keeps hot mixes warm instead of crackling
                 if (abs(l) > 0.85f) l = fastTanhF(l * 0.9f) / 0.9f
                 if (abs(r) > 0.85f) r = fastTanhF(r * 0.9f) / 0.9f
@@ -1203,7 +1383,10 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                 masterPeakL = mPeakL,
                 masterPeakR = mPeakR,
                 masterRms = sqrt(sumSq / n.coerceAtLeast(1)).toFloat(),
-                masterGrDb = masterLimGrDb
+                masterGrDb = masterLimGrDb,
+                sidechainGrDb = sidechainGrDbBlock,
+                auxRevDuckDb = auxRevDuckDbBlock,
+                auxDlyDuckDb = auxDlyDuckDbBlock
             )
         }
 

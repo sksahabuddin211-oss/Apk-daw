@@ -183,6 +183,7 @@ object DawProjectStore {
             tObj.put("recordArmed", t.recordArmed)
             tObj.put("reverbSend", t.reverbSend.toDouble())
             tObj.put("delaySend", t.delaySend.toDouble())
+            tObj.put("sidechainDuckTarget", t.sidechainDuckTarget)
             if (t.outputBusId != null) tObj.put("outputBusId", t.outputBusId)
             tObj.put("busSends", JSONObject().apply { t.busSends.forEach { (k, v) -> put(k.toString(), v.toDouble()) } })
             tObj.put("busPreFader", JSONArray().apply { t.busPreFader.forEach { put(it) } })
@@ -248,7 +249,21 @@ object DawProjectStore {
             put("masterBypass", masterFx.masterBypass)
             put("reverbReturnGain", masterFx.reverbReturnGain.toDouble())
             put("delayReturnGain", masterFx.delayReturnGain.toDouble())
+            put("monoCheck", masterFx.monoCheck)
+            put("smoothSidechainEnabled", masterFx.smoothSidechainEnabled)
+            put("smoothSidechainDepthDb", masterFx.smoothSidechainDepthDb.toDouble())
+            put("smoothSidechainBlend", masterFx.smoothSidechainBlend.toDouble())
+            put("smoothSidechainAttackMs", masterFx.smoothSidechainAttackMs.toDouble())
+            put("smoothSidechainReleaseMs", masterFx.smoothSidechainReleaseMs.toDouble())
+            if (masterFx.smoothSidechainSourceTrackId != null) put("smoothSidechainSourceTrackId", masterFx.smoothSidechainSourceTrackId)
+            put("reverbDuckEnabled", masterFx.reverbDuckEnabled)
+            put("reverbDuckDepthDb", masterFx.reverbDuckDepthDb.toDouble())
+            put("reverbDuckReleaseMs", masterFx.reverbDuckReleaseMs.toDouble())
+            put("delayDuckEnabled", masterFx.delayDuckEnabled)
+            put("delayDuckDepthDb", masterFx.delayDuckDepthDb.toDouble())
+            put("delayDuckReleaseMs", masterFx.delayDuckReleaseMs.toDouble())
             put("masterPlugins", encodePlugins(masterFx.masterPlugins))
+            put("auxReverbPlugins", encodePlugins(masterFx.auxReverbPlugins))
         })
 
         // Collect all referenced plugin IDs + AUX REV (-101) & AUX DLY (-102)
@@ -256,6 +271,7 @@ object DawProjectStore {
             tracks.forEach { addAll(it.fxPlugins) }
             buses.forEach { addAll(it.fxPlugins) }
             addAll(masterFx.masterPlugins)
+            addAll(masterFx.auxReverbPlugins)
         }
         val pluginStates = JSONObject()
         val proQSnap = KobirProQStore.snapshotAll()
@@ -372,6 +388,7 @@ object DawProjectStore {
                             fxPlugins = decodePlugins(o.optJSONArray("fxPlugins")),
                             reverbSend = o.optDouble("reverbSend", 0.0).toFloat(),
                             delaySend = o.optDouble("delaySend", 0.0).toFloat(),
+                            sidechainDuckTarget = o.optBoolean("sidechainDuckTarget", false),
                             busSends = sends,
                             busPreFader = preSet,
                             outputBusId = if (o.has("outputBusId")) o.optInt("outputBusId") else null,
@@ -406,7 +423,21 @@ object DawProjectStore {
                 masterBypass = mfObj.optBoolean("masterBypass", false),
                 reverbReturnGain = mfObj.optDouble("reverbReturnGain", 0.45).toFloat(),
                 delayReturnGain = mfObj.optDouble("delayReturnGain", 0.35).toFloat(),
-                masterPlugins = decodePlugins(mfObj.optJSONArray("masterPlugins"))
+                monoCheck = mfObj.optBoolean("monoCheck", false),
+                smoothSidechainEnabled = mfObj.optBoolean("smoothSidechainEnabled", false),
+                smoothSidechainDepthDb = mfObj.optDouble("smoothSidechainDepthDb", 2.8).toFloat(),
+                smoothSidechainBlend = mfObj.optDouble("smoothSidechainBlend", 0.72).toFloat(),
+                smoothSidechainAttackMs = mfObj.optDouble("smoothSidechainAttackMs", 28.0).toFloat(),
+                smoothSidechainReleaseMs = mfObj.optDouble("smoothSidechainReleaseMs", 240.0).toFloat(),
+                smoothSidechainSourceTrackId = if (mfObj.has("smoothSidechainSourceTrackId")) mfObj.optInt("smoothSidechainSourceTrackId") else null,
+                reverbDuckEnabled = mfObj.optBoolean("reverbDuckEnabled", true),
+                reverbDuckDepthDb = mfObj.optDouble("reverbDuckDepthDb", 3.5).toFloat(),
+                reverbDuckReleaseMs = mfObj.optDouble("reverbDuckReleaseMs", 260.0).toFloat(),
+                delayDuckEnabled = mfObj.optBoolean("delayDuckEnabled", true),
+                delayDuckDepthDb = mfObj.optDouble("delayDuckDepthDb", 4.0).toFloat(),
+                delayDuckReleaseMs = mfObj.optDouble("delayDuckReleaseMs", 300.0).toFloat(),
+                masterPlugins = decodePlugins(mfObj.optJSONArray("masterPlugins")),
+                auxReverbPlugins = decodePlugins(mfObj.optJSONArray("auxReverbPlugins"))
             )
 
             // Restore plugin parameter states
@@ -415,6 +446,7 @@ object DawProjectStore {
                 tracks.forEach { addAll(it.fxPlugins) }
                 buses.forEach { addAll(it.fxPlugins) }
                 addAll(masterFx.masterPlugins)
+                addAll(masterFx.auxReverbPlugins)
             }
             for (p in allPlugins) {
                 val obj = pStates.optJSONObject(p.id.toString()) ?: continue

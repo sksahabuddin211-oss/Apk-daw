@@ -266,8 +266,71 @@ private class PluginSlotState(val type: DawPluginType, sr: Float) {
                 eng.setSampleRate(d)
                 KobirProRackStore.liveEngines[pluginId] = eng
                 val state = KobirProRackStore.current(eng.kind, pluginId)
-                eng.processBlock(left, right, count, state)
+                val gr = eng.processBlock(left, right, count, state)
+                if (type == DawPluginType.KOBIR_DYNAMIC_RESO) {
+                    ResoLiveTracker.forPlugin(pluginId).push(left, right, count, state, gr, sr)
+                }
+                gr
             }
         }
     }
+}
+
+/**
+ * Lock-free live suppression curve & FFT telemetry tracker for the Soothe-style Reso-Clean UI.
+ * Computes smoothed 40 Hz spectral envelope + dynamic carve curve from the real processed audio.
+ */
+class ResoTelemetry(private val bins: Int = 48) {
+    private val inSpec = FloatArray(bins)
+    private val carveDb = FloatArray(bins) // <= 0 dB downward suppression curve
+    private val specEng = ProQSpectrumEngine(maxBins = bins)
+    @Volatile private var lastSr = 48000f
+    @Volatile var liveDeltaActive: Boolean = false
+    @Volatile var liveWorstGrDb: Float = 0f
+
+    fun push(l: FloatArray, r: FloatArray, count: Int, state: ProRackState, grDb: Float, sr: Float) {
+        liveDeltaActive = state.flag1
+        liveWorstGrDb = liveWorstGrDb * 0.5f + grDb * 0.5f
+        lastSr = sr.coerceAtLeast(8000f)
+        specEng.pushSamples(l, r, l, r, count)
+        val focusHz = state.p2.coerceIn(1200f, 9000f)
+        val sharp = state.p3.coerceIn(1f, 10f)
+        val depthScale = (state.p0 / 100f).coerceIn(0f, 1f)
+        val modeBoost = if (state.mode >= 1) 1.35f else 0.85f
+        val baseGr = grDb.coerceIn(-18f, 0f)
+        val bwOct = (1.6f - sharp * 0.11f).coerceIn(0.32f, 1.5f)
+        val logMin = kotlin.math.ln(20.0)
+        val logSpan = kotlin.math.ln(20000.0) - logMin
+
+        for (i in 0 until bins) {
+            val f = kotlin.math.exp(logMin + logSpan * (i.toDouble() / (bins - 1))).toFloat()
+            val dOct = kotlin.math.abs(kotlin.math.ln((f / focusHz).toDouble()) / 0.693147).toFloat()
+            val bell = kotlin.math.exp(-(dOct * dOct) / (2f * bwOct * bwOct))
+            val targetCarve = if (state.bypass) 0f else (baseGr * bell * (0.45f + depthScale * 0.7f) * modeBoost).coerceIn(-18f, 0f)
+            carveDb[i] = carveDb[i] * 0.72f + targetCarve * 0.28f
+        }
+    }
+
+    fun snapshot(outSpec: FloatArray, outCarve: FloatArray): Int {
+        val n = minOf(bins, outSpec.size, outCarve.size)
+        val (pre, _, _) = specEng.computeFast(
+            fftSize = 1024,
+            bins = n,
+            speed = ProQAnalyzerSpeed.FAST,
+            sr = lastSr,
+            tiltDbOct = 4.5f
+        )
+        val copy = minOf(n, pre.size)
+        for (i in 0 until copy) {
+            inSpec[i] = inSpec[i] * 0.45f + pre[i] * 0.55f
+        }
+        System.arraycopy(inSpec, 0, outSpec, 0, n)
+        System.arraycopy(carveDb, 0, outCarve, 0, n)
+        return n
+    }
+}
+
+object ResoLiveTracker {
+    private val map = java.util.concurrent.ConcurrentHashMap<Int, ResoTelemetry>()
+    fun forPlugin(pluginId: Int): ResoTelemetry = map.getOrPut(pluginId) { ResoTelemetry() }
 }

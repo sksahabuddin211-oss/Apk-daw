@@ -72,6 +72,10 @@ fun KobirProRackFace(
     pluginType: DawPluginType,
     modifier: Modifier = Modifier
 ) {
+    if (pluginType == DawPluginType.KOBIR_DYNAMIC_RESO) {
+        KobirResoSuppressorFace(pluginId = pluginId, modifier = modifier)
+        return
+    }
     val spec = KobirProRackCatalog.specFor(pluginType) ?: return
     val bank = remember(spec.kind) { KobirProRackStore.bankFor(spec.kind) }
     val state by bank.flow(pluginId).collectAsStateWithLifecycle()

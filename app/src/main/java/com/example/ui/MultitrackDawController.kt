@@ -9,7 +9,9 @@ import com.example.audio.AudioFormatConfig
 import com.example.audio.AudioRecorderEngine
 import com.example.audio.AutomationPoint
 import com.example.audio.BitDepth
+import com.example.audio.BpmKeyDetector
 import com.example.audio.ChannelMode
+import com.example.audio.DetectedTempoKey
 import com.example.audio.DawBottomPanel
 import com.example.audio.DawBus
 import com.example.audio.DawClip
@@ -97,6 +99,15 @@ class MultitrackDawController(
 
     private val _metronomeEnabled = MutableStateFlow(false)
     val metronomeEnabled: StateFlow<Boolean> = _metronomeEnabled.asStateFlow()
+
+    private val _detectedKey = MutableStateFlow<DetectedTempoKey?>(null)
+    val detectedKey: StateFlow<DetectedTempoKey?> = _detectedKey.asStateFlow()
+
+    private val _countInEnabled = MutableStateFlow(false)
+    val countInEnabled: StateFlow<Boolean> = _countInEnabled.asStateFlow()
+
+    private val _countInBeat = MutableStateFlow(0)
+    val countInBeat: StateFlow<Int> = _countInBeat.asStateFlow()
 
     private val _loopEnabled = MutableStateFlow(false)
     val loopEnabled: StateFlow<Boolean> = _loopEnabled.asStateFlow()
@@ -415,6 +426,63 @@ class MultitrackDawController(
         _metronomeEnabled.value = next
         engine.setMetronomeEnabled(next)
         onToast(if (next) "Metronome ON (${_bpm.value.toInt()} BPM)" else "Metronome OFF")
+    }
+
+    fun toggleCountIn() {
+        val next = !_countInEnabled.value
+        _countInEnabled.value = next
+        onToast(if (next) "Count-In 4 Beats ON" else "Count-In OFF")
+    }
+
+    fun toggleMonoCheck() {
+        val next = !_masterFx.value.monoCheck
+        setMasterFx { it.copy(monoCheck = next) }
+        onToast(if (next) "MONO Check ON" else "STEREO Output")
+    }
+
+    fun toggleTrackSidechainTarget(trackId: Int) {
+        val next = _tracks.value.map {
+            if (it.id == trackId) it.copy(sidechainDuckTarget = !it.sidechainDuckTarget) else it
+        }
+        commitTracks(next)
+        val marked = next.firstOrNull { it.id == trackId }?.sidechainDuckTarget == true
+        onToast(if (marked) "Smooth Ducking Target ON" else "Smooth Ducking Target OFF")
+    }
+
+    // --- Custom Reverb Aux Bus (load ANY reverb + ANY plugin chain!) ---
+    fun addAuxReverbPlugin(type: DawPluginType, slotIndex: Int = -1): DawFxPlugin? {
+        val current = _masterFx.value.auxReverbPlugins
+        if (current.size >= MAX_FX_SLOTS) {
+            onToast("Reverb Bus slots full ($MAX_FX_SLOTS max)")
+            return null
+        }
+        val used = current.map { it.slotIndex }.toSet()
+        val chosenSlot = if (slotIndex in 0 until MAX_FX_SLOTS && slotIndex !in used) {
+            slotIndex
+        } else {
+            (0 until MAX_FX_SLOTS).firstOrNull { it !in used } ?: current.size
+        }
+        val p = DawFxPlugin(id = nextPluginId++, type = type, enabled = true, slotIndex = chosenSlot, mix = 1.0f)
+        setMasterFx { it.copy(auxReverbPlugins = it.auxReverbPlugins + p) }
+        onToast("Added ${type.displayName} to Reverb Bus")
+        return p
+    }
+
+    fun removeAuxReverbPlugin(pluginId: Int) {
+        setMasterFx { it.copy(auxReverbPlugins = it.auxReverbPlugins.filterNot { p -> p.id == pluginId }) }
+    }
+
+    fun toggleAuxReverbPlugin(pluginId: Int) {
+        setMasterFx {
+            it.copy(auxReverbPlugins = it.auxReverbPlugins.map { p ->
+                if (p.id == pluginId) p.copy(enabled = !p.enabled) else p
+            })
+        }
+    }
+
+    fun enableCustomReverbChainFromBuiltin() {
+        if (_masterFx.value.auxReverbPlugins.isNotEmpty()) return
+        addAuxReverbPlugin(DawPluginType.KOBIR_VINTAGE_VERB, slotIndex = 0)
     }
 
     fun toggleLoop() {
@@ -1015,13 +1083,27 @@ class MultitrackDawController(
                 _selectedClipId.value = cId
                 commitTracks(current)
                 onToast("Loaded \"$title\" (${wav.durationMs / 1000}s)")
+
+                // Non-blocking BPM & Key/Scale auto-detection for backing beats/audio!
+                if (addAsNewTrack && wav.durationMs >= 4000L) {
+                    scope.launch(Dispatchers.Default) {
+                        val info = runCatching { BpmKeyDetector.analyze(wav) }.getOrNull() ?: return@launch
+                        if (info.bpmConfidence >= 0.12f || info.keyConfidence >= 0.08f) {
+                            _detectedKey.value = info
+                            if (info.bpmConfidence >= 0.18f) {
+                                setBpm(info.bpm)
+                            }
+                            onToast("Detected ${info.bpm.toInt()} BPM • ${info.keyLabel}")
+                        }
+                    }
+                }
             } catch (e: Exception) {
                 onToast(e.localizedMessage ?: "Failed to import audio")
             }
         }
     }
 
-    // --- Live Multitrack Overdub Recording onto Armed Track ---
+    // --- Live Multitrack Overdub Recording onto Armed Track (with optional 4-beat Count-In) ---
     fun toggleRecordOverdub(formatConfig: AudioFormatConfig) {
         if (_isOverdubRecording.value) {
             stopOverdub()
@@ -1033,15 +1115,44 @@ class MultitrackDawController(
                     addEmptyTrack()
                     _tracks.value.first()
                 }
-            recordingTargetTrackId = target.id
-            recordingStartMs = engine.positionMs.value
-            val started = recorder.startRecording(formatConfig)
-            if (started) {
-                _isOverdubRecording.value = true
-                // Mute target track during punch-in so user hears backing tracks cleanly
-                engine.play(mutedTrackIds = setOf(target.id))
-                onToast("Recording on \"${target.name}\"...")
+            if (_countInEnabled.value && _countInBeat.value == 0) {
+                val beatMs = (60_000f / _bpm.value.coerceIn(50f, 220f)).toLong().coerceIn(270L, 1200L)
+                scope.launch {
+                    val tg = runCatching {
+                        android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 72)
+                    }.getOrNull()
+                    try {
+                        for (b in 1..4) {
+                            _countInBeat.value = b
+                            onToast("Count-In: $b / 4")
+                            tg?.startTone(
+                                if (b == 1) android.media.ToneGenerator.TONE_PROP_BEEP2
+                                else android.media.ToneGenerator.TONE_PROP_BEEP,
+                                60
+                            )
+                            kotlinx.coroutines.delay(beatMs)
+                        }
+                    } finally {
+                        _countInBeat.value = 0
+                        runCatching { tg?.release() }
+                    }
+                    startOverdubNow(target, formatConfig)
+                }
+            } else {
+                startOverdubNow(target, formatConfig)
             }
+        }
+    }
+
+    private fun startOverdubNow(target: DawTrack, formatConfig: AudioFormatConfig) {
+        recordingTargetTrackId = target.id
+        recordingStartMs = engine.positionMs.value
+        val started = recorder.startRecording(formatConfig)
+        if (started) {
+            _isOverdubRecording.value = true
+            // Mute target track during punch-in so user hears backing tracks cleanly
+            engine.play(mutedTrackIds = setOf(target.id))
+            onToast("Recording on \"${target.name}\"...")
         }
     }
 

@@ -207,15 +207,40 @@ data class DawMasterFx(
     val delayLowCutHz: Float = 220f,
     val delayHighCutHz: Float = 4800f,
     // Custom 10-slot Master Bus Flagship Plugin Chain (replaces fixed mastering modules)
-    val masterPlugins: List<DawFxPlugin> = emptyList()
+    val masterPlugins: List<DawFxPlugin> = emptyList(),
+    // One-tap phase-safe Mono compatibility check on Master Output
+    val monoCheck: Boolean = false,
+    // Smooth Blend Sidechain Compression (gentle soft-knee, max duck clamp, vocal-band detection)
+    val smoothSidechainEnabled: Boolean = false,
+    val smoothSidechainDepthDb: Float = 2.8f,
+    val smoothSidechainBlend: Float = 0.72f,
+    val smoothSidechainAttackMs: Float = 28f,
+    val smoothSidechainReleaseMs: Float = 240f,
+    val smoothSidechainSourceTrackId: Int? = null,
+    // Reverb & Delay Automatic Ducking Tail (smoothly ducks during vocal, blooms in pauses)
+    val reverbDuckEnabled: Boolean = true,
+    val reverbDuckDepthDb: Float = 3.5f,
+    val reverbDuckReleaseMs: Float = 260f,
+    val delayDuckEnabled: Boolean = true,
+    val delayDuckDepthDb: Float = 4.0f,
+    val delayDuckReleaseMs: Float = 300f,
+    // Custom Reverb Aux Bus plugin chain (empty = built-in VintageVerb; non-empty = ANY user plugins!)
+    val auxReverbPlugins: List<DawFxPlugin> = emptyList()
 ) {
     val activeMasterPluginCount: Int
         get() = masterPlugins.count { it.enabled }
 
-    fun masterSlotsArray(): List<DawFxPlugin?> {
+    val activeAuxReverbPluginCount: Int
+        get() = auxReverbPlugins.count { it.enabled }
+
+    fun masterSlotsArray(): List<DawFxPlugin?> = buildSlotArray(masterPlugins)
+
+    fun auxReverbSlotsArray(): List<DawFxPlugin?> = buildSlotArray(auxReverbPlugins)
+
+    private fun buildSlotArray(plugins: List<DawFxPlugin>): List<DawFxPlugin?> {
         val slots = MutableList<DawFxPlugin?>(MAX_FX_SLOTS) { null }
         val unslotted = mutableListOf<DawFxPlugin>()
-        for (p in masterPlugins) {
+        for (p in plugins) {
             if (p.slotIndex in 0 until MAX_FX_SLOTS && slots[p.slotIndex] == null) {
                 slots[p.slotIndex] = p
             } else {
@@ -274,6 +299,8 @@ data class DawTrack(
     val busPreFader: Set<Int> = emptySet(),
     /** Direct output routing destination: null = Master Stereo Out, otherwise target custom Bus ID. */
     val outputBusId: Int? = null,
+    /** Marks this track (e.g. beat/music/pad) to receive gentle Smooth Blend Sidechain ducking. */
+    val sidechainDuckTarget: Boolean = false,
     val automationPoints: List<AutomationPoint> = emptyList(),
     val clips: List<DawClip> = emptyList()
 ) {
@@ -323,5 +350,9 @@ data class DawMeterSnapshot(
     val masterSpectrumBins: List<Float> = emptyList(),
     val masterScopePoints: List<Float> = emptyList(),
     val isClipping: Boolean = false,
-    val latencyMode: DawLatencyMode = DawLatencyMode.SAFE
+    val latencyMode: DawLatencyMode = DawLatencyMode.SAFE,
+    val sidechainGrDb: Float = 0f,
+    val auxRevDuckDb: Float = 0f,
+    val auxDlyDuckDb: Float = 0f,
+    val countInBeat: Int = 0
 )

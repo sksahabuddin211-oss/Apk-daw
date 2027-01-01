@@ -229,14 +229,19 @@ void ProRackDsp::updateCachedFilters(const float p[8], int mode, bool f0, bool f
             break;
         case RackKind::GATE_X:
             scL_.setHighPass(clampd(p[5], 20.0, 600.0), sr_, 0.7071); scR_.copyFrom(scL_);
+            // Auto De-Breath filters: tonal vocal body (130-750Hz) vs broadband breath noise (2.2-7.5kHz)
+            f0L_.setBandPass(360.0, sr_, 0.75); f0R_.copyFrom(f0L_);
+            f1L_.setBandPass(4200.0, sr_, 0.65); f1R_.copyFrom(f1L_);
             break;
         case RackKind::RESO_CLEAN: {
-            const double c = clampd(p[2], 1500.0, 8000.0);
-            const double q = clampd(p[3], 1.2, 6.0);
-            f0L_.setBandPass(c * 0.52, sr_, q); f0R_.copyFrom(f0L_);
-            f1L_.setBandPass(c * 0.80, sr_, q); f1R_.copyFrom(f1L_);
-            f2L_.setBandPass(c * 1.15, sr_, q); f2R_.copyFrom(f2L_);
-            f3L_.setBandPass(std::min(c * 1.65, sr_ * 0.42), sr_, q); f3R_.copyFrom(f3L_);
+            const double c = clampd(p[2], 1200.0, 9000.0);
+            const double sharp = clampd(p[3], 1.0, 10.0);
+            const double sel = clampd(p[6] * 0.01, 0.0, 1.0);
+            const double q = clampd(1.1 + sharp * 0.45 + sel * 2.2, 1.2, 8.5);
+            f0L_.setBandPass(c * 0.42, sr_, q); f0R_.copyFrom(f0L_);
+            f1L_.setBandPass(c * 0.72, sr_, q); f1R_.copyFrom(f1L_);
+            f2L_.setBandPass(c * 1.10, sr_, q); f2R_.copyFrom(f2L_);
+            f3L_.setBandPass(std::min(c * 1.62, sr_ * 0.42), sr_, q); f3R_.copyFrom(f3L_);
             break;
         }
         case RackKind::TUBE_EQP1: {
@@ -414,16 +419,21 @@ float ProRackDsp::processBlock(float* l, float* r, int count,
                 cAux2 = clampd(sp_[3], 10.0, 300.0) * 0.001 * sr_;
                 cRel = std::exp(-invSr / (clampd(sp_[4], 20.0, 800.0) * 0.001));
                 break;
-            case RackKind::RESO_CLEAN:
-                cAux = clampd(sp_[0] * 0.01, 0.0, 1.0);
-                cAux2 = clampd(sp_[1] * 0.01, 0.0, 1.0);
-                cMix = clampd(sp_[4] * 0.01, 0.0, 1.0);
-                cOutG = dbToLin(clampd(sp_[5], -12.0, 12.0));
-                cThr = 0.04 + (1.0 - cAux2) * 0.28;
-                // Sample-rate-invariant ~18ms smoothing across 44.1 / 48 / 96 kHz
-                cAtt = std::exp(-invSr / 0.018);
-                cAux3 = (mode == 2) ? 1.35 : (mode == 0 ? 0.65 : 1.0);
+            case RackKind::RESO_CLEAN: {
+                cAux = clampd(sp_[0] * 0.01, 0.0, 1.0);   // Depth
+                cAux2 = clampd(sp_[1] * 0.01, 0.0, 1.0);  // Sensitivity
+                cMix = clampd(sp_[4] * 0.01, 0.0, 1.0);   // Mix
+                cOutG = dbToLin(clampd(sp_[5], -12.0, 12.0)); // Trim
+                const double sel = clampd(sp_[6] * 0.01, 0.0, 1.0);
+                const double spd = clampd(sp_[7] * 0.01, 0.0, 1.0);
+                cThr = 0.025 + (1.0 - cAux2) * 0.24;
+                // Sample-rate-invariant attack/release speed scaled by Speed knob (p7)
+                const double tauMs = 0.006 + (1.0 - spd) * 0.036;
+                cAtt = std::exp(-invSr / tauMs);
+                cRel = std::exp(-invSr / (tauMs * 2.4));
+                cAux3 = ((mode >= 1) ? 1.48 : 0.78) * (0.8 + sel * 0.65);
                 break;
+            }
             case RackKind::TUBE_EQP1:
             case RackKind::TONE_TILT:
                 cAux = clampd(sp_[4] * 0.01, 0.0, 1.0);
@@ -653,38 +663,64 @@ float ProRackDsp::processBlock(float* l, float* r, int count,
                 break;
             }
             case RackKind::GATE_X: {
-                const double pk = std::max(std::fabs(scL_.process(dryL)), std::fabs(scR_.process(dryR)));
-                if (pk >= cThr) { gateOpen_ = true; holdCounter_ = cAux2; }
-                else if (pk < cThr * 0.72) {
-                    if (holdCounter_ > 0.0) holdCounter_ -= 1.0;
-                    else gateOpen_ = false;
+                if (mode == 2) {
+                    // Auto De-Breath: attenuate broadband HF breath bursts lacking low-mid harmonic body
+                    const double body = std::max(std::fabs(f0L_.process(dryL)), std::fabs(f0R_.process(dryR)));
+                    const double hf = std::max(std::fabs(f1L_.process(dryL)), std::fabs(f1R_.process(dryR)));
+                    envFast_ = flushDenorm(envFast_ * 0.992 + hf * 0.008);
+                    envSlow_ = flushDenorm(envSlow_ * 0.992 + body * 0.008);
+                    const bool isBreath = (envFast_ > cThr * 0.35) && (envFast_ > envSlow_ * 1.15) && (envSlow_ < cThr * 2.2);
+                    const double tg = isBreath ? std::max(cAux, 0.14) : 1.0;
+                    grL_ = (tg > grL_) ? cAtt * grL_ + (1.0 - cAtt) * tg : cRel * grL_ + (1.0 - cRel) * tg;
+                    if (grL_ < minGr) minGr = grL_;
+                    wL = dryL * grL_;
+                    wR = dryR * grL_;
+                } else {
+                    const double pk = std::max(std::fabs(scL_.process(dryL)), std::fabs(scR_.process(dryR)));
+                    if (pk >= cThr) { gateOpen_ = true; holdCounter_ = cAux2; }
+                    else if (pk < cThr * 0.72) {
+                        if (holdCounter_ > 0.0) holdCounter_ -= 1.0;
+                        else gateOpen_ = false;
+                    }
+                    double tg = gateOpen_ ? 1.0 : ((mode == 1) ? std::max(cAux, std::pow(std::max(pk / std::max(cThr, 1e-6), 1e-4), 1.8)) : cAux);
+                    grL_ = (tg > grL_) ? cAtt * grL_ + (1.0 - cAtt) * tg : cRel * grL_ + (1.0 - cRel) * tg;
+                    if (grL_ < minGr) minGr = grL_;
+                    wL = dryL * grL_;
+                    wR = dryR * grL_;
                 }
-                double tg = gateOpen_ ? 1.0 : ((mode == 1) ? std::max(cAux, std::pow(std::max(pk / std::max(cThr, 1e-6), 1e-4), 1.8)) : cAux);
-                grL_ = (tg > grL_) ? cAtt * grL_ + (1.0 - cAtt) * tg : cRel * grL_ + (1.0 - cRel) * tg;
-                if (grL_ < minGr) minGr = grL_;
-                wL = dryL * grL_;
-                wR = dryR * grL_;
                 break;
             }
             case RackKind::RESO_CLEAN: {
-                const double bL[4]{f0L_.process(dryL), f1L_.process(dryL), f2L_.process(dryL), f3L_.process(dryL)};
-                const double bR[4]{f0R_.process(dryR), f1R_.process(dryR), f2R_.process(dryR), f3R_.process(dryR)};
+                // In M/S mode (flag0), focus suppression selectively on the harsh Mid vocal band
+                const double procInL = flag0 ? (dryL + dryR) * 0.5 : dryL;
+                const double procInR = flag0 ? (dryL - dryR) * 0.5 : dryR;
+                const double bL[4]{f0L_.process(procInL), f1L_.process(procInL), f2L_.process(procInL), f3L_.process(procInL)};
+                const double bR[4]{f0R_.process(procInR), f1R_.process(procInR), f2R_.process(procInR), f3R_.process(procInR)};
                 double subL = 0.0, subR = 0.0;
                 const double oneMinusAtt = 1.0 - cAtt;
+                const double oneMinusRel = 1.0 - cRel;
                 for (int b = 0; b < 4; ++b) {
-                    const double pk = std::max(std::fabs(bL[b]), std::fabs(bR[b]));
-                    mbEnv_[b] = flushDenorm(mbEnv_[b] * cAtt + pk * oneMinusAtt);
+                    const double pk = flag0 ? std::fabs(bL[b]) : std::max(std::fabs(bL[b]), std::fabs(bR[b]));
+                    mbEnv_[b] = flushDenorm(pk > mbEnv_[b]
+                        ? mbEnv_[b] * cAtt + pk * oneMinusAtt
+                        : mbEnv_[b] * cRel + pk * oneMinusRel);
                     const double excess = std::max(0.0, mbEnv_[b] - cThr);
-                    const double amt = clampd(excess * 4.5 * cAux * cAux3, 0.0, 0.85);
-                    mbGr_[b] += ((1.0 - amt) - mbGr_[b]) * 0.1;
+                    const double softKnee = excess * excess / (excess + 0.06);
+                    const double amt = clampd(softKnee * 5.8 * cAux * cAux3, 0.0, 0.88);
+                    mbGr_[b] += ((1.0 - amt) - mbGr_[b]) * 0.14;
                     if (mbGr_[b] < minGr) minGr = mbGr_[b];
                     subL += bL[b] * amt;
-                    subR += bR[b] * amt;
+                    subR += flag0 ? 0.0 : bR[b] * amt;
                 }
-                if (flag1) { wL = subL * cOutG; wR = subR * cOutG; }
-                else {
-                    wL = (dryL * (1.0 - cMix) + (dryL - subL) * cMix) * cOutG;
-                    wR = (dryR * (1.0 - cMix) + (dryR - subR) * cMix) * cOutG;
+                const double carvedL = flag0 ? ((procInL - subL) + procInR) : (dryL - subL);
+                const double carvedR = flag0 ? ((procInL - subL) - procInR) : (dryR - subR);
+                if (flag1) {
+                    // DELTA audition: listen strictly to the harsh resonances being removed!
+                    wL = (flag0 ? subL : subL) * cOutG * 1.4;
+                    wR = (flag0 ? subL : subR) * cOutG * 1.4;
+                } else {
+                    wL = (dryL * (1.0 - cMix) + carvedL * cMix) * cOutG;
+                    wR = (dryR * (1.0 - cMix) + carvedR * cMix) * cOutG;
                 }
                 break;
             }

@@ -300,8 +300,9 @@ void KobirProQProcessor::processBlock(float* left, float* right, int frames,
             const double frac = clampd(over / 18.0, 0.0, 1.0);
             const double targetDelta = b.dynUpward ? std::fabs(b.dynRangeDb) * frac
                                                    : -std::fabs(b.dynRangeDb) * frac;
+            const double prevDelta = dynDeltaDb_[i];
             dynDeltaDb_[i] += (targetDelta - dynDeltaDb_[i]) * 0.35;
-            if (std::fabs(dynDeltaDb_[i]) > 0.05 || b.dynEnabled) {
+            if (std::fabs(dynDeltaDb_[i] - prevDelta) > 0.015) {
                 updateBandCoeffs(i, dynDeltaDb_[i], naturalPhase);
             }
             if (dynDeltaDb_[i] < worstGr) worstGr = dynDeltaDb_[i];
@@ -325,12 +326,14 @@ void KobirProQProcessor::processBlock(float* left, float* right, int frames,
             firHistL_[firWriteIdx_] = procL;
             firHistR_[firWriteIdx_] = procR;
             double accL = 0.0, accR = 0.0;
+            int idx = firWriteIdx_;
             for (int t = 0; t < kProQLinearFirTaps; ++t) {
-                const int idx = (firWriteIdx_ - t + kProQLinearFirTaps) % kProQLinearFirTaps;
-                accL += firKernel_[t] * firHistL_[idx];
-                accR += firKernel_[t] * firHistR_[idx];
+                const double k = firKernel_[t];
+                accL += k * firHistL_[idx];
+                accR += k * firHistR_[idx];
+                if (--idx < 0) idx = kProQLinearFirTaps - 1;
             }
-            firWriteIdx_ = (firWriteIdx_ + 1) % kProQLinearFirTaps;
+            if (++firWriteIdx_ >= kProQLinearFirTaps) firWriteIdx_ = 0;
             procL = accL;
             procR = accR;
         } else if (nActive > 0) {
@@ -375,9 +378,17 @@ void KobirProQProcessor::processBlock(float* left, float* right, int frames,
             }
         }
 
-        // Click-free bypass & smooth output gain interpolation
-        smoothBypassMix_ += (targetMix - smoothBypassMix_) * 0.015;
-        smoothOutGain_ += (targetOutGain_ - smoothOutGain_) * 0.015;
+        // Click-free bypass & smooth output gain interpolation (snap once settled)
+        if (std::fabs(targetMix - smoothBypassMix_) > 1e-6) {
+            smoothBypassMix_ += (targetMix - smoothBypassMix_) * 0.015;
+        } else {
+            smoothBypassMix_ = targetMix;
+        }
+        if (std::fabs(targetOutGain_ - smoothOutGain_) > 1e-6) {
+            smoothOutGain_ += (targetOutGain_ - smoothOutGain_) * 0.015;
+        } else {
+            smoothOutGain_ = targetOutGain_;
+        }
 
         const double outL = (dryL * (1.0 - smoothBypassMix_) + procL * smoothBypassMix_) * smoothOutGain_;
         const double outR = (dryR * (1.0 - smoothBypassMix_) + procR * smoothBypassMix_) * smoothOutGain_;

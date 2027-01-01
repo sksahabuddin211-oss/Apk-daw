@@ -270,7 +270,7 @@ object KobirProRackCatalog {
             brandTitle = "GATE-X",
             subtitle = "HYSTERESIS VOCAL GATE",
             modeLabel = "MODE",
-            modes = listOf("GATE", "EXPANDER"),
+            modes = listOf("GATE", "EXPANDER", "DE-BREATH"),
             flag0Label = "LINK ST",
             flag1Label = "SOFT KNEE",
             knobs = listOf(
@@ -285,9 +285,10 @@ object KobirProRackCatalog {
             theme = ProRackTheme(0xFF14213D, 0xFF0A1120, 0xFF1E325C, 0xFF101B32, 0xFF4ADE80, 0xFF22C55E, 0xFF0D1424, 0xFF091614),
             presets = listOf(
                 ProRackState("Clean Vocal Gate", -42f, 24f, 2.5f, 65f, 140f, 110f, mode = 0, flag0 = true, flag1 = true),
+                ProRackState("Auto De-Breath", -38f, 14f, 4.5f, 35f, 115f, 160f, mode = 2, flag0 = true, flag1 = true),
                 ProRackState("Natural Expander", -46f, 14f, 4f, 80f, 200f, 90f, mode = 1, flag0 = true, flag1 = true),
                 ProRackState("Tight Podcast", -36f, 38f, 1.2f, 45f, 95f, 140f, mode = 0, flag0 = true, flag1 = false),
-                ProRackState("Soft Breath Trim", -50f, 10f, 6f, 100f, 260f, 120f, mode = 1, flag0 = true, flag1 = true)
+                ProRackState("Soft Breath Trim", -44f, 10f, 6f, 50f, 180f, 140f, mode = 2, flag0 = true, flag1 = true)
             )
         ),
         // 8. KOBIR RESO CLEAN (Pearl/teal 4-band resonance suppressor)
@@ -295,26 +296,27 @@ object KobirProRackCatalog {
             kind = ProRackKind.RESO_CLEAN,
             pluginType = DawPluginType.KOBIR_DYNAMIC_RESO,
             brandTitle = "RESO-CLEAN",
-            subtitle = "RESONANCE SUPPRESSOR",
+            subtitle = "DYNAMIC RESONANCE SUPPRESSOR",
             modeLabel = "MODE",
-            modes = listOf("SOFT", "NORMAL", "HARD"),
-            flag0Label = "AIR SAFE",
+            modes = listOf("SOFT", "HARD"),
+            flag0Label = "MID/SIDE",
             flag1Label = "DELTA",
             knobs = listOf(
                 k("DEPTH", 0f, 100f, 42f, "%", 0),
                 k("SENS", 0f, 100f, 52f, "%", 0),
                 k("FOCUS", 1500f, 8000f, 3400f, "Hz", 0),
-                k("SHARP", 1f, 6f, 2.8f, "Q", 1),
+                k("SHARP", 1f, 10f, 4.2f, "", 1),
                 k("MIX", 0f, 100f, 100f, "%", 0),
-                k("OUT", -12f, 12f, 0f, "dB", 1)
+                k("TRIM", -12f, 12f, 0f, "dB", 1)
             ),
             meterStyle = ProRackMeterStyle.MULTIBAND_LED,
-            theme = ProRackTheme(0xFFE3F2F1, 0xFFB8D4D2, 0xFFF2FAF9, 0xFFC7DFDD, 0xFF0D9488, 0xFF0F766E, 0xFF1E293B, 0xFF0F2927, textDark = true),
+            theme = ProRackTheme(0xFF151921, 0xFF0C0F14, 0xFF1E2430, 0xFF12161E, 0xFF334155, 0xFF5EEAD4, 0xFF1E293B, 0xFF0B1117, textDark = false),
             presets = listOf(
-                ProRackState("Harsh Vocal Tame", 42f, 52f, 3400f, 2.8f, 100f, 0f, mode = 1, flag0 = true, flag1 = false),
-                ProRackState("Silk Highs", 35f, 48f, 5200f, 3.5f, 100f, 0f, mode = 0, flag0 = true, flag1 = false),
-                ProRackState("Nasal Cut", 58f, 62f, 2100f, 2.2f, 100f, 0f, mode = 2, flag0 = true, flag1 = false),
-                ProRackState("Mix Polish", 28f, 45f, 3800f, 2.4f, 75f, 0f, mode = 0, flag0 = true, flag1 = false)
+                ProRackState("Harsh Vocal Tame", 42f, 54f, 3400f, 4.2f, 100f, 0f, p6 = 52f, p7 = 45f, mode = 0, flag0 = false, flag1 = false),
+                ProRackState("Silk Highs", 34f, 48f, 5200f, 5.5f, 100f, 0f, p6 = 60f, p7 = 38f, mode = 0, flag0 = false, flag1 = false),
+                ProRackState("Nasal Box Cut", 58f, 64f, 1850f, 3.6f, 100f, 0f, p6 = 48f, p7 = 55f, mode = 1, flag0 = false, flag1 = false),
+                ProRackState("Master De-Harsh", 28f, 46f, 3900f, 4.8f, 75f, 0f, p6 = 68f, p7 = 40f, mode = 0, flag0 = true, flag1 = false),
+                ProRackState("Aggressive Soothe", 72f, 68f, 3100f, 6.8f, 100f, 0f, p6 = 72f, p7 = 65f, mode = 1, flag0 = false, flag1 = false)
             )
         ),
         // 9. KOBIR TUBE-EQP1 (Blue-grey passive tube program EQ)
