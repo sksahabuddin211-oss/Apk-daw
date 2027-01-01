@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,15 +41,18 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.audio.BuiltInFreshAirPresets
+import com.example.audio.FreshAirFlavor
 import com.example.audio.KobirV2Store
 import com.example.ui.theme.MonoFontFamily
 import kotlinx.coroutines.delay
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -71,6 +75,9 @@ fun KobirFreshAirFace(
     var rmsDb by remember { mutableFloatStateOf(-60f) }
     var holdDb by remember { mutableFloatStateOf(-60f) }
     var isClip by remember { mutableStateOf(false) }
+    var airBoostPct by remember { mutableFloatStateOf(0f) }
+    var sibGuardDb by remember { mutableFloatStateOf(0f) }
+    var autoTrimDb by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(pluginId) {
         while (true) {
@@ -80,6 +87,9 @@ fun KobirFreshAirFace(
                 rmsDb = eng.meterRmsDb
                 holdDb = eng.meterPeakHoldDb
                 isClip = eng.isClipping
+                airBoostPct = (eng.airBoostAmt * 100f).coerceIn(0f, 100f)
+                sibGuardDb = eng.sibGuardDb
+                autoTrimDb = eng.autoTrimDb
             }
             delay(45)
         }
@@ -95,7 +105,7 @@ fun KobirFreshAirFace(
     ) {
         V2PluginTopBar(
             brandPrefix = "KOBIR",
-            pluginTitle = "FRESH AIR",
+            pluginTitle = "FRESH AIR ⭐",
             accent = Color(0xFF0891B2),
             bgTop = Color(0xFFE7EFF4),
             bgBottom = Color(0xFFCFDCE4),
@@ -122,14 +132,14 @@ fun KobirFreshAirFace(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(140.dp)
+                .height(152.dp)
                 .background(
                     Brush.radialGradient(
                         listOf(Color(0xFF112A2F), Color(0xFF091215), Color(0xFF05080A)),
                         radius = 520f
                     )
                 )
-                .padding(top = 10.dp, bottom = 6.dp),
+                .padding(top = 8.dp, bottom = 6.dp),
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxSize()) {
@@ -141,7 +151,48 @@ fun KobirFreshAirFace(
                     letterSpacing = 2.sp,
                     color = Color(0xFFE2E8F0)
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(3.dp))
+                // Live PC-grade DSP telemetry strip (AIR / GUARD / AUTO TRIM)
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.White.copy(alpha = 0.05f))
+                        .border(0.6.dp, Color(0xFF2DD4BF).copy(alpha = 0.28f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 10.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "AIR ${airBoostPct.toInt()}%",
+                        fontFamily = MonoFontFamily,
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (airBoostPct > 2f) Color(0xFF2DD4BF) else Color(0xFF64748B)
+                    )
+                    Text(
+                        text = "GUARD ${if (state.sibilanceGuard) "${"%.1f".format(sibGuardDb)} dB" else "OFF"}",
+                        fontFamily = MonoFontFamily,
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = when {
+                            !state.sibilanceGuard -> Color(0xFF64748B)
+                            sibGuardDb < -0.5f -> Color(0xFFFBBF24)
+                            else -> Color(0xFF94A3B8)
+                        }
+                    )
+                    Text(
+                        text = "AUTO ${if (state.autoTrim) "${if (autoTrimDb > 0.05f) "+" else ""}${"%.1f".format(autoTrimDb)} dB" else "OFF"}",
+                        fontFamily = MonoFontFamily,
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = when {
+                            !state.autoTrim -> Color(0xFF64748B)
+                            abs(autoTrimDb) > 0.2f -> Color(0xFF38BDF8)
+                            else -> Color(0xFF94A3B8)
+                        }
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
                 Canvas(modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 24.dp)) {
                     val cx = size.width * 0.5f
                     val cy = size.height * 1.48f
@@ -224,9 +275,107 @@ fun KobirFreshAirFace(
                 .background(
                     Brush.verticalGradient(listOf(Color(0xFFDFEAEE), Color(0xFFCFDFE6), Color(0xFFDCE7EC)))
                 )
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            // Flavor voicing pills (SILKY / CRISP / TAPE) + Smart toggles (S-GUARD / AUTO TRIM)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FreshAirFlavor.entries.forEach { flv ->
+                        val active = state.flavor == flv
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("fresh_air_flavor_${flv.name.lowercase()}")
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) Color(0xFF0891B2) else Color(0xFFCFDEE5))
+                                .border(
+                                    width = 1.dp,
+                                    color = if (active) Color(0xFF67E8F9) else Color(0xFFB1C4CF),
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .clickable {
+                                    KobirV2Store.freshAir.update(pluginId, true) { it.copy(flavor = flv) }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = flv.label,
+                                fontFamily = MonoFontFamily,
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (active) Color.White else Color(0xFF334155)
+                            )
+                        }
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("fresh_air_sibilance_guard")
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (state.sibilanceGuard) Color(0xFFD97706) else Color(0xFFCFDEE5))
+                            .border(
+                                width = 1.dp,
+                                color = if (state.sibilanceGuard) Color(0xFFFCD34D) else Color(0xFFB1C4CF),
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .clickable {
+                                KobirV2Store.freshAir.update(pluginId, true) { it.copy(sibilanceGuard = !it.sibilanceGuard) }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "S-GUARD",
+                            fontFamily = MonoFontFamily,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (state.sibilanceGuard) Color.White else Color(0xFF334155)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("fresh_air_auto_trim")
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (state.autoTrim) Color(0xFF0284C7) else Color(0xFFCFDEE5))
+                            .border(
+                                width = 1.dp,
+                                color = if (state.autoTrim) Color(0xFF7DD3FC) else Color(0xFFB1C4CF),
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .clickable {
+                                KobirV2Store.freshAir.update(pluginId, true) { it.copy(autoTrim = !it.autoTrim) }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "AUTO",
+                            fontFamily = MonoFontFamily,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (state.autoTrim) Color.White else Color(0xFF334155)
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
@@ -382,21 +531,22 @@ fun KobirFreshAirFace(
                     }
                 }
 
-                // Compact tap-to-type controls for MID/HIGH/MIX
+                // Compact tap-to-type controls for IN GAIN / MIX / TRIM
                 StudioKnob(
-                    label = "MID TYPE",
-                    value = state.midAir,
-                    valueRange = 0f..100f,
-                    valueText = "${state.midAir.toInt()}%",
-                    defaultValue = 20f,
+                    label = "IN GAIN",
+                    value = state.inputGainDb,
+                    valueRange = -12f..12f,
+                    valueText = "${if (state.inputGainDb > 0f) "+" else ""}${"%.1f".format(state.inputGainDb)} dB",
+                    defaultValue = 0f,
                     accentColor = Color(0xFF06B6D4),
+                    bipolar = true,
                     size = 34.dp,
                     style = StudioKnobStyle.FRESH_AIR_WHITE,
-                    unitHint = "%",
+                    unitHint = "dB",
                     labelColor = Color(0xFF475569),
                     valueBgColor = Color(0xFFE7EFF4),
                     valueTextColor = Color(0xFF0F172A),
-                    onValueChange = { v -> KobirV2Store.freshAir.update(pluginId) { it.copy(midAir = v) } }
+                    onValueChange = { v -> KobirV2Store.freshAir.update(pluginId) { it.copy(inputGainDb = v) } }
                 )
                 StudioKnob(
                     label = "MIX",
@@ -443,12 +593,50 @@ fun KobirFreshAirFace(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    HardwareSegBtn(
-                        text = if (state.harmonicEnabled) "HARMONICS ON" else "HARMONICS BYP",
-                        active = state.harmonicEnabled,
-                        activeColor = Color(0xFF14B8A6),
-                        onClick = { KobirV2Store.freshAir.update(pluginId, true) { it.copy(harmonicEnabled = !it.harmonicEnabled) } }
-                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("fresh_air_harmonics_toggle")
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (state.harmonicEnabled) Color(0xFF14B8A6) else Color(0xFF1E293B))
+                                .border(0.8.dp, if (state.harmonicEnabled) Color(0xFF5EEAD4) else Color(0xFF475569), RoundedCornerShape(6.dp))
+                                .clickable { KobirV2Store.freshAir.update(pluginId, true) { it.copy(harmonicEnabled = !it.harmonicEnabled) } }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (state.harmonicEnabled) "HARMONICS ON" else "HARMONICS BYP",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (state.harmonicEnabled) Color.White else Color(0xFFCBD5E1)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("fresh_air_os_toggle")
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (state.oversampling >= 2) Color(0xFF0284C7) else Color(0xFF1E293B))
+                                .border(0.8.dp, if (state.oversampling >= 2) Color(0xFF7DD3FC) else Color(0xFF475569), RoundedCornerShape(6.dp))
+                                .clickable {
+                                    KobirV2Store.freshAir.update(pluginId, true) {
+                                        it.copy(oversampling = if (it.oversampling >= 2) 1 else 2)
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (state.oversampling >= 2) "OVERSAMPLE 2X" else "OVERSAMPLE 1X",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (state.oversampling >= 2) Color.White else Color(0xFFCBD5E1)
+                            )
+                        }
+                    }
                     StudioKnob(
                         label = "DRIVE",
                         value = state.harmonicAmount * 100f,
@@ -456,23 +644,10 @@ fun KobirFreshAirFace(
                         valueText = "${(state.harmonicAmount * 100).toInt()}%",
                         defaultValue = 25f,
                         accentColor = Color(0xFF2DD4BF),
-                        size = 42.dp,
+                        size = 44.dp,
                         style = StudioKnobStyle.PRO_Q_SILVER,
                         unitHint = "%",
                         onValueChange = { v -> KobirV2Store.freshAir.update(pluginId) { it.copy(harmonicAmount = v / 100f) } }
-                    )
-                    StudioKnob(
-                        label = "IN GAIN",
-                        value = state.inputGainDb,
-                        valueRange = -12f..12f,
-                        valueText = "${if (state.inputGainDb > 0f) "+" else ""}${"%.1f".format(state.inputGainDb)}",
-                        defaultValue = 0f,
-                        accentColor = Color(0xFF38BDF8),
-                        bipolar = true,
-                        size = 42.dp,
-                        style = StudioKnobStyle.PRO_Q_SILVER,
-                        unitHint = "dB",
-                        onValueChange = { v -> KobirV2Store.freshAir.update(pluginId) { it.copy(inputGainDb = v) } }
                     )
                 }
             }

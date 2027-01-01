@@ -84,7 +84,6 @@ class PluginStateBank<T>(private val defaultFactory: () -> T) {
 object KobirV2Store {
     val proDs = PluginStateBank { ProDsState() }
     val clarityAi = PluginStateBank { ClarityAiState() }
-    val tubeCl1b = PluginStateBank { TubeCl1bState() }
     val freshAir = PluginStateBank { FreshAirState() }
     val vintageVerb = PluginStateBank { VintageVerbState() }
     val hDelay = PluginStateBank { HDelayState() }
@@ -92,7 +91,6 @@ object KobirV2Store {
 
     val liveProDs = ConcurrentHashMap<Int, KobirProDsEngine>()
     val liveClarity = ConcurrentHashMap<Int, KobirClarityAiEngine>()
-    val liveCl1b = ConcurrentHashMap<Int, KobirTubeCl1bEngine>()
     val liveFreshAir = ConcurrentHashMap<Int, KobirFreshAirEngine>()
     val liveVintageVerb = ConcurrentHashMap<Int, KobirVintageVerbEngine>()
     val liveHDelay = ConcurrentHashMap<Int, KobirHDelayEngine>()

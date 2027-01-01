@@ -95,7 +95,7 @@ fun KobirClarityAiFace(pluginId: Int, modifier: Modifier = Modifier) {
     ) {
         V2PluginTopBar(
             brandPrefix = "KOBIR",
-            pluginTitle = "CLARITY AI",
+            pluginTitle = "CLARITY AI ⭐",
             accent = cyan,
             bgTop = Color(0xFF0A2A3B),
             bgBottom = Color(0xFF071B29),

@@ -15,8 +15,6 @@ object KobirV2NativeBridge {
     external fun destroyProDs(handle: Long)
     external fun createClarityAi(sr: Double): Long
     external fun destroyClarityAi(handle: Long)
-    external fun createTubeCl1b(sr: Double): Long
-    external fun destroyTubeCl1b(handle: Long)
     external fun createFreshAir(sr: Double): Long
     external fun destroyFreshAir(handle: Long)
     external fun createVintageVerb(sr: Double): Long
@@ -30,7 +28,6 @@ object KobirV2NativeBridge {
     external fun setSrProDs(handle: Long, sr: Double)
     external fun setSrClarityAi(handle: Long, sr: Double)
     external fun resetClarityAi(handle: Long)
-    external fun setSrTubeCl1b(handle: Long, sr: Double)
     external fun setSrFreshAir(handle: Long, sr: Double)
     external fun setSrVintageVerb(handle: Long, sr: Double)
     external fun setSrHDelay(handle: Long, sr: Double)
@@ -52,19 +49,15 @@ object KobirV2NativeBridge {
         auditionOrig: Boolean, bypass: Boolean, outTel: FloatArray
     ): Float
 
-    external fun processTubeCl1b(
-        handle: Long, l: FloatArray, r: FloatArray, count: Int,
-        inGainDb: Float, makeupGainDb: Float, outGainDb: Float, ratio: Float,
-        threshDb: Float, attMs: Float, relSec: Float, arMode: Int,
-        scHpHz: Float, scListen: Boolean, midSide: Boolean, link: Float, mix: Float,
-        drive: Float, even: Float, odd: Float, analogNoise: Float,
-        satBypass: Boolean, bypass: Boolean, outTel: FloatArray
-    ): Float
+    external fun getClaritySpectrum(
+        handle: Long, cleanOut: FloatArray, removedOut: FloatArray, count: Int
+    )
 
     external fun processFreshAir(
         handle: Long, l: FloatArray, r: FloatArray, count: Int,
         inGainDb: Float, midAir: Float, highAir: Float, trimDb: Float,
         harmOn: Boolean, harmAmt: Float, midSide: Boolean, mix: Float,
+        flavor: Int, sibilanceGuard: Boolean, autoTrim: Boolean, oversampling: Int,
         bypass: Boolean, outTel: FloatArray
     )
 

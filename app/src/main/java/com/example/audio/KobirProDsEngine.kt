@@ -15,17 +15,21 @@ import kotlin.math.sin
  * waveform + sibilance-highlight history for the FabFilter Pro-DS inspired display.
  */
 class KobirProDsEngine(private var sr: Double = 48000.0) {
-    // Detection bandpass filters (L/R)
+    // 4th-order (24 dB/oct) detection bandpass filters (L/R)
     private var lastHp = -1.0
     private var lastLp = -1.0
-    private val scHpL = DoubleBiquad()
-    private val scHpR = DoubleBiquad()
-    private val scLpL = DoubleBiquad()
-    private val scLpR = DoubleBiquad()
+    private var lastSplitGrL = 0.0
+    private var lastSplitGrR = 0.0
+    private val scHp1L = DoubleBiquad(); private val scHp2L = DoubleBiquad()
+    private val scHp1R = DoubleBiquad(); private val scHp2R = DoubleBiquad()
+    private val scLp1L = DoubleBiquad(); private val scLp2L = DoubleBiquad()
+    private val scLp1R = DoubleBiquad(); private val scLp2R = DoubleBiquad()
 
-    // Split-band crossover (2nd-order butterworth L/R high-pass; low = x - high)
-    private val splitHpL = DoubleBiquad()
-    private val splitHpR = DoubleBiquad()
+    // Vowel body reference LPF (<2.8 kHz) for Single Vocal ratio detection
+    private val bodyLpL = DoubleBiquad(); private val bodyLpR = DoubleBiquad()
+
+    // Zero-ringing dynamic Split-Band peaking filters (honors BOTH HP and LP!)
+    private val splitBellL = DoubleBiquad(); private val splitBellR = DoubleBiquad()
 
     // Lookahead ring buffers (up to 15ms @ 192kHz = 2880 samples)
     private var maxLa = ((sr * 0.016).toInt() + 16).coerceAtLeast(1024)
@@ -34,10 +38,12 @@ class KobirProDsEngine(private var sr: Double = 48000.0) {
     private var laIdx = 0
 
     // Adaptive envelope state
+    private var prevDetL = 0.0
+    private var prevDetR = 0.0
     private var envL = 0.0
     private var envR = 0.0
-    private var rmsL = 0.0
-    private var rmsR = 0.0
+    private var bodyEnvL = 0.0
+    private var bodyEnvR = 0.0
     private var smoothGrL = 1.0
     private var smoothGrR = 1.0
     private var smoothInGain = 1.0
@@ -65,6 +71,11 @@ class KobirProDsEngine(private var sr: Double = 48000.0) {
     } else 0L
     private val nativeTel = FloatArray(4)
 
+    init {
+        bodyLpL.setLowPass(2800.0, sr, 0.7071)
+        bodyLpR.copyFrom(bodyLpL)
+    }
+
     fun release() {
         val h = nativeHandle
         if (h != 0L) {
@@ -83,25 +94,46 @@ class KobirProDsEngine(private var sr: Double = 48000.0) {
         laIdx = 0
         lastHp = -1.0
         lastLp = -1.0
+        lastSplitGrL = 0.0
+        lastSplitGrR = 0.0
+        prevDetL = 0.0
+        prevDetR = 0.0
+        bodyLpL.setLowPass(2800.0, sr, 0.7071)
+        bodyLpR.copyFrom(bodyLpL)
     }
 
     private fun updateFilters(hpHz: Double, lpHz: Double) {
         if (abs(hpHz - lastHp) > 15.0) {
-            scHpL.setHighPass(hpHz, sr, 0.85)
-            scHpR.copyFrom(scHpL)
-            splitHpL.setHighPass(hpHz, sr, 0.7071)
-            splitHpR.copyFrom(splitHpL)
+            scHp1L.setHighPass(hpHz, sr, 0.5412); scHp1R.copyFrom(scHp1L)
+            scHp2L.setHighPass(hpHz, sr, 1.3065); scHp2R.copyFrom(scHp2L)
             lastHp = hpHz
+            lastSplitGrL = 999.0; lastSplitGrR = 999.0
         }
         if (abs(lpHz - lastLp) > 15.0) {
-            scLpL.setLowPass(lpHz, sr, 0.85)
-            scLpR.copyFrom(scLpL)
+            scLp1L.setLowPass(lpHz, sr, 0.5412); scLp1R.copyFrom(scLp1L)
+            scLp2L.setLowPass(lpHz, sr, 1.3065); scLp2R.copyFrom(scLp2L)
             lastLp = lpHz
+            lastSplitGrL = 999.0; lastSplitGrR = 999.0
         }
     }
 
     fun processBlock(l: FloatArray, r: FloatArray, count: Int, state: ProDsState): Float {
         if (nativeHandle != 0L && count > 0) {
+            // Capture 4 crisp sub-block peaks before native processes buffer in place
+            val slices = (count / 64).coerceIn(1, 4)
+            val sliceLen = (count / slices).coerceAtLeast(1)
+            val prePeaks = FloatArray(slices)
+            for (s in 0 until slices) {
+                var p = 0f
+                val start = s * sliceLen
+                val end = (if (s == slices - 1) count else start + sliceLen).coerceAtMost(count)
+                for (i in start until end) {
+                    val v = max(abs(l[i]), abs(r[i]))
+                    if (v > p) p = v
+                }
+                prePeaks[s] = p.coerceIn(0f, 1f)
+            }
+
             val gr = KobirV2NativeBridge.processProDs(
                 nativeHandle, l, r, count,
                 state.thresholdDb, state.rangeDb, state.hpFreqHz, state.lpFreqHz,
@@ -115,13 +147,15 @@ class KobirProDsEngine(private var sr: Double = 48000.0) {
             meterOutDb = nativeTel[1]
             meterGrDb = nativeTel[2]
             peakHoldDb = nativeTel[3]
-            // Lightweight block-rate waveform display update
-            val inLin = Math.pow(10.0, (meterInDb / 20.0).toDouble()).toFloat().coerceIn(0f, 1f)
-            val sibLin = (1f - Math.pow(10.0, (gr / 20.0).toDouble()).toFloat()) * inLin.coerceAtLeast(0.15f)
-            val idx = waveWriteIdx % waveSize
-            waveIn[idx] = inLin
-            waveSib[idx] = sibLin.coerceIn(0f, 1f)
-            waveWriteIdx = (idx + 1) % waveSize
+
+            val sibScale = (1f - Math.pow(10.0, (gr / 20.0).toDouble()).toFloat()).coerceIn(0f, 1f)
+            for (s in 0 until slices) {
+                val idx = waveWriteIdx % waveSize
+                val inLin = prePeaks[s]
+                waveIn[idx] = inLin
+                waveSib[idx] = (sibScale * inLin.coerceAtLeast(0.15f)).coerceIn(0f, 1f)
+                waveWriteIdx = (idx + 1) % waveSize
+            }
             return gr
         }
         val targetBypass = if (state.bypass) 0.0 else 1.0
@@ -130,9 +164,13 @@ class KobirProDsEngine(private var sr: Double = 48000.0) {
             meterGrDb = 0f
             return 0f
         }
-        val hpHz = state.hpFreqHz.toDouble().coerceIn(2000.0, 18000.0)
+        val hpHz = state.hpFreqHz.toDouble().coerceIn(2000.0, (sr * 0.42).coerceAtMost(18000.0))
         val lpHz = state.lpFreqHz.toDouble().coerceIn(hpHz + 400.0, (sr * 0.46).coerceAtLeast(hpHz + 400.0))
         updateFilters(hpHz, lpHz)
+
+        val splitFc = kotlin.math.sqrt(hpHz * lpHz)
+        val bwOct = max(0.25, kotlin.math.log2(lpHz / hpHz))
+        val splitQ = (1.0 / (2.0 * kotlin.math.sinh(0.34657359 * bwOct))).coerceIn(0.45, 5.0)
 
         val targetInGain = Math.pow(10.0, state.inputGainDb.coerceIn(-24f, 24f) / 20.0)
         val targetOutGain = Math.pow(10.0, state.outputGainDb.coerceIn(-24f, 24f) / 20.0)
@@ -145,17 +183,23 @@ class KobirProDsEngine(private var sr: Double = 48000.0) {
         val threshLin = Math.pow(10.0, state.thresholdDb.coerceIn(-60f, 0f) / 20.0)
         val minGain = Math.pow(10.0, -state.rangeDb.coerceIn(0f, 24f) / 20.0)
         val link = state.stereoLink.toDouble().coerceIn(0.0, 1.0)
-        val laSamples = ((state.lookaheadMs.coerceIn(0f, 15f) * 0.001) * sr).toInt().coerceIn(0, maxLa - 2)
+        val clampedLaMs = state.lookaheadMs.coerceIn(0f, 15f).toDouble()
+        val laSamples = (clampedLaMs * 0.001 * sr).toInt().coerceIn(0, maxLa - 2)
 
         val isSingleVocal = state.detectMode == ProDsDetectMode.SINGLE_VOCAL
         val isSplit = state.bandMode == ProDsBandMode.SPLIT_BAND
-        val attMs = if (isSingleVocal) 0.0012 else 0.0022
-        val relMs = if (isSingleVocal) 0.042 else 0.070
-        val attCoef = exp(-1.0 / (attMs * sr))
-        val relCoef = exp(-1.0 / (relMs * sr))
-        val rmsCoef = exp(-1.0 / (0.018 * sr))
-        val grSmooth = exp(-1.0 / (0.0022 * sr))
-        val ovsBoost = when (state.oversampling) { 4 -> 1.06; 2 -> 1.03; else -> 1.0 }
+        val chMode = state.channelMode
+        val attCoef = exp(-1.0 / ((if (isSingleVocal) 0.0010 else 0.0018) * sr))
+        val relCoef = exp(-1.0 / ((if (isSingleVocal) 0.040 else 0.068) * sr))
+        val bodyAtt = exp(-1.0 / (0.004 * sr))
+        val bodyRel = exp(-1.0 / (0.055 * sr))
+        val grSmoothSec = (0.0012 + clampedLaMs * 0.00035).coerceIn(0.0015, 0.006)
+        val grSmooth = exp(-1.0 / (grSmoothSec * sr))
+        val osSteps = when {
+            state.oversampling >= 4 -> 4
+            state.oversampling >= 2 -> 2
+            else -> 1
+        }
 
         var blockInPk = 0f
         var blockOutPk = 0f
@@ -173,20 +217,19 @@ class KobirProDsEngine(private var sr: Double = 48000.0) {
             val inPk = max(abs(dryL), abs(dryR)).toFloat()
             if (inPk > blockInPk) blockInPk = inPk
 
-            // Optional M/S matrix
-            val procL: Double
-            val procR: Double
-            when (state.channelMode) {
+            val detTargetL: Double
+            val detTargetR: Double
+            when (chMode) {
                 ProDsChannelMode.MID -> {
                     val m = (dryL + dryR) * 0.5
-                    procL = m; procR = m
+                    detTargetL = m; detTargetR = m
                 }
                 ProDsChannelMode.SIDE -> {
                     val s = (dryL - dryR) * 0.5
-                    procL = s; procR = -s
+                    detTargetL = s; detTargetR = s
                 }
                 ProDsChannelMode.STEREO -> {
-                    procL = dryL; procR = dryR
+                    detTargetL = dryL; detTargetR = dryR
                 }
             }
 
@@ -198,9 +241,13 @@ class KobirProDsEngine(private var sr: Double = 48000.0) {
             val delR = laBufR[rdIdx].toDouble()
             laIdx = (laIdx + 1) % maxLa
 
-            // Sidechain detection bandpass (with slight oversample-compensated peak)
-            val detL = scLpL.process(scHpL.process(procL))
-            val detR = scLpR.process(scHpR.process(procR))
+            // 24 dB/oct sidechain bandpass detector
+            val detL = scLp2L.process(scLp1L.process(scHp2L.process(scHp1L.process(detTargetL))))
+            val detR = if (chMode != ProDsChannelMode.STEREO) {
+                detL
+            } else {
+                scLp2R.process(scLp1R.process(scHp2R.process(scHp1R.process(detTargetR))))
+            }
 
             if (state.audition) {
                 val al = (detL * smoothOutGain).toFloat().coerceIn(-1.2f, 1.2f)
@@ -208,31 +255,43 @@ class KobirProDsEngine(private var sr: Double = 48000.0) {
                 l[i] = al; r[i] = ar
                 val outPk = max(abs(al), abs(ar))
                 if (outPk > blockOutPk) blockOutPk = outPk
+                prevDetL = detL; prevDetR = detR
                 continue
             }
 
-            val aL = abs(detL) * ovsBoost
-            val aR = abs(detR) * ovsBoost
+            // Real 2x / 4x oversampled inter-sample peak detection
+            var aL = abs(detL)
+            var aR = abs(detR)
+            if (osSteps >= 2) {
+                for (os in 1 until osSteps) {
+                    val t = os.toDouble() / osSteps
+                    val iL = abs(prevDetL + (detL - prevDetL) * t)
+                    val iR = abs(prevDetR + (detR - prevDetR) * t)
+                    if (iL > aL) aL = iL
+                    if (iR > aR) aR = iR
+                }
+            }
+            prevDetL = detL; prevDetR = detR
+
             envL = if (aL > envL) attCoef * envL + (1.0 - attCoef) * aL else relCoef * envL + (1.0 - relCoef) * aL
             envR = if (aR > envR) attCoef * envR + (1.0 - attCoef) * aR else relCoef * envR + (1.0 - relCoef) * aR
 
-            // Single Vocal mode uses harmonic-to-broadband ratio so bright vowels aren't squashed!
-            val vocalBiasL: Double
-            val vocalBiasR: Double
+            // Single Vocal mode: ratio vs <2.8 kHz vowel body
+            var effL = envL
+            var effR = envR
             if (isSingleVocal) {
-                rmsL = rmsCoef * rmsL + (1.0 - rmsCoef) * (procL * procL)
-                rmsR = rmsCoef * rmsR + (1.0 - rmsCoef) * (procR * procR)
-                val bbL = kotlin.math.sqrt(rmsL + 1e-12)
-                val bbR = kotlin.math.sqrt(rmsR + 1e-12)
-                vocalBiasL = (envL / (bbL + 0.015)).coerceIn(0.65, 1.65)
-                vocalBiasR = (envR / (bbR + 0.015)).coerceIn(0.65, 1.65)
-            } else {
-                vocalBiasL = 1.0
-                vocalBiasR = 1.0
+                val bL = abs(bodyLpL.process(detTargetL))
+                val bR = if (chMode != ProDsChannelMode.STEREO) bL else abs(bodyLpR.process(detTargetR))
+                bodyEnvL = if (bL > bodyEnvL) bodyAtt * bodyEnvL + (1.0 - bodyAtt) * bL else bodyRel * bodyEnvL + (1.0 - bodyRel) * bL
+                bodyEnvR = if (bR > bodyEnvR) bodyAtt * bodyEnvR + (1.0 - bodyAtt) * bR else bodyRel * bodyEnvR + (1.0 - bodyRel) * bR
+                val ratioL = envL / (bodyEnvL + 0.008)
+                val ratioR = envR / (bodyEnvR + 0.008)
+                val gateL = ((ratioL - 0.14) / 0.40).coerceIn(0.25, 1.85)
+                val gateR = ((ratioR - 0.14) / 0.40).coerceIn(0.25, 1.85)
+                effL = envL * gateL
+                effR = envR * gateR
             }
 
-            val effL = envL * vocalBiasL
-            val effR = envR * vocalBiasR
             val maxEff = max(effL, effR)
             val dL = effL * (1.0 - link) + maxEff * link
             val dR = effR * (1.0 - link) + maxEff * link
@@ -245,19 +304,47 @@ class KobirProDsEngine(private var sr: Double = 48000.0) {
             val minStepG = kotlin.math.min(smoothGrL, smoothGrR)
             if (minStepG < worstGrLin) worstGrLin = minStepG
 
+            // Update zero-ringing dynamic Split-Band peaking filters every 8 samples
+            if (isSplit && (i and 7) == 0) {
+                val gDbL = (20.0 * log10(max(smoothGrL, 1e-3))).coerceIn(-24.0, 0.0)
+                val gDbR = (20.0 * log10(max(smoothGrR, 1e-3))).coerceIn(-24.0, 0.0)
+                if (abs(gDbL - lastSplitGrL) > 0.08) {
+                    splitBellL.setPeaking(splitFc, gDbL, splitQ, sr)
+                    lastSplitGrL = gDbL
+                }
+                if (abs(gDbR - lastSplitGrR) > 0.08) {
+                    splitBellR.setPeaking(splitFc, gDbR, splitQ, sr)
+                    lastSplitGrR = gDbR
+                }
+            }
+
             val wetL: Double
             val wetR: Double
-            if (isSplit) {
-                val hiL = splitHpL.process(delL)
-                val loL = delL - hiL
-                val hiR = splitHpR.process(delR)
-                val loR = delR - hiR
-                wetL = (loL + hiL * smoothGrL) * smoothOutGain
-                wetR = (loR + hiR * smoothGrR) * smoothOutGain
-            } else {
-                wetL = delL * smoothGrL * smoothOutGain
-                wetR = delR * smoothGrR * smoothOutGain
+            when {
+                chMode == ProDsChannelMode.MID -> {
+                    val dM = 0.5 * (delL + delR)
+                    val dS = 0.5 * (delL - delR)
+                    val procM = if (isSplit) splitBellL.process(dM) else (dM * smoothGrL)
+                    wetL = (procM + dS) * smoothOutGain
+                    wetR = (procM - dS) * smoothOutGain
+                }
+                chMode == ProDsChannelMode.SIDE -> {
+                    val dM = 0.5 * (delL + delR)
+                    val dS = 0.5 * (delL - delR)
+                    val procS = if (isSplit) splitBellL.process(dS) else (dS * smoothGrL)
+                    wetL = (dM + procS) * smoothOutGain
+                    wetR = (dM - procS) * smoothOutGain
+                }
+                isSplit -> {
+                    wetL = splitBellL.process(delL) * smoothOutGain
+                    wetR = splitBellR.process(delR) * smoothOutGain
+                }
+                else -> {
+                    wetL = delL * smoothGrL * smoothOutGain
+                    wetR = delR * smoothGrR * smoothOutGain
+                }
             }
+
             val outL = rawDryL * (1.0 - smoothBypass) + wetL * smoothBypass
             val outR = rawDryR * (1.0 - smoothBypass) + wetR * smoothBypass
 
@@ -267,7 +354,6 @@ class KobirProDsEngine(private var sr: Double = 48000.0) {
             val outPk = max(abs(fL), abs(fR))
             if (outPk > blockOutPk) blockOutPk = outPk
 
-            // Push live waveform & sibilance highlight sample (~250 pts/sec)
             if (inPk > accIn) accIn = inPk
             val sibAmt = (1.0 - minStepG).toFloat() * inPk.coerceAtLeast(0.15f)
             if (sibAmt > accSib) accSib = sibAmt

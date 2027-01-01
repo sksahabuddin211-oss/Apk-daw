@@ -68,7 +68,6 @@ private fun pluginAccent(type: DawPluginType): Color = when (type) {
     DawPluginType.KOBIR_PRO_Q -> Color(0xFFF5B638)
     DawPluginType.KOBIR_PRO_DS -> Color(0xFFA3E635)
     DawPluginType.KOBIR_CLARITY_AI -> Color(0xFFD946EF)
-    DawPluginType.KOBIR_TUBE_CL1B -> Color(0xFF38BDF8)
     DawPluginType.KOBIR_FRESH_AIR -> Color(0xFF2DD4BF)
     DawPluginType.KOBIR_VINTAGE_VERB -> Color(0xFFF97316)
     DawPluginType.KOBIR_H_DELAY -> Color(0xFFFACC15)
@@ -192,7 +191,7 @@ fun AemTrackFxDrawer(
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Text(
-                        text = "INSERT PLUGIN CATALOG (8 FLAGSHIP DSP)",
+                        text = "STUDIO PRO SUITE (10 PLUGINS)",
                         fontFamily = MonoFontFamily,
                         fontSize = 8.5.sp,
                         fontWeight = FontWeight.Bold,
@@ -204,7 +203,7 @@ fun AemTrackFxDrawer(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        DawPluginType.entries.forEach { type ->
+                        DawPluginType.entries.filter { it.isCurated }.forEach { type ->
                             val accent = pluginAccent(type)
                             Column(
                                 modifier = Modifier

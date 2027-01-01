@@ -121,4 +121,16 @@ Java_com_example_audio_KobirProQNativeBridge_nativeGetStereoWidth(JNIEnv*, jobje
     return p ? static_cast<jfloat>(p->stereoWidth()) : 1.0f;
 }
 
+JNIEXPORT void JNICALL
+Java_com_example_audio_KobirProQNativeBridge_nativeSetAutoGain(JNIEnv*, jobject, jlong handle, jboolean enabled) {
+    auto* p = reinterpret_cast<KobirProQProcessor*>(handle);
+    if (p) p->setAutoGain(enabled == JNI_TRUE);
+}
+
+JNIEXPORT jfloat JNICALL
+Java_com_example_audio_KobirProQNativeBridge_nativeGetAutoGainDb(JNIEnv*, jobject, jlong handle) {
+    auto* p = reinterpret_cast<KobirProQProcessor*>(handle);
+    return p ? static_cast<jfloat>(p->autoGainDb()) : 0.0f;
+}
+
 } // extern "C"

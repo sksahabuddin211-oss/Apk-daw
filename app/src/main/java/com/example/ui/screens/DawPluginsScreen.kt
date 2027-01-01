@@ -71,7 +71,6 @@ import com.example.ui.components.KobirMasterLevelFace
 import com.example.ui.components.KobirProDsFace
 import com.example.ui.components.KobirProQFace
 import com.example.ui.components.KobirProRackFace
-import com.example.ui.components.KobirTubeCl1bFace
 import com.example.ui.components.KobirVintageVerbFace
 import com.example.ui.components.RotaryKnob
 import com.example.ui.components.formatAemClock
@@ -88,7 +87,6 @@ private fun vocalPluginAccent(type: DawPluginType): Color = when (type) {
     DawPluginType.KOBIR_PRO_Q -> Color(0xFFF5B638)
     DawPluginType.KOBIR_PRO_DS -> Color(0xFFA3E635)
     DawPluginType.KOBIR_CLARITY_AI -> Color(0xFFD946EF)
-    DawPluginType.KOBIR_TUBE_CL1B -> Color(0xFF38BDF8)
     DawPluginType.KOBIR_FRESH_AIR -> Color(0xFF2DD4BF)
     DawPluginType.KOBIR_VINTAGE_VERB -> Color(0xFFF97316)
     DawPluginType.KOBIR_H_DELAY -> Color(0xFFFACC15)
@@ -303,7 +301,6 @@ fun DawPluginsScreen(daw: MultitrackDawController) {
                         DawPluginType.KOBIR_PRO_Q -> KobirProQFace(pluginId = focusedPlugin.id)
                         DawPluginType.KOBIR_PRO_DS -> KobirProDsFace(pluginId = focusedPlugin.id)
                         DawPluginType.KOBIR_CLARITY_AI -> KobirClarityAiFace(pluginId = focusedPlugin.id)
-                        DawPluginType.KOBIR_TUBE_CL1B -> KobirTubeCl1bFace(pluginId = focusedPlugin.id)
                         DawPluginType.KOBIR_FRESH_AIR -> KobirFreshAirFace(pluginId = focusedPlugin.id)
                         DawPluginType.KOBIR_VINTAGE_VERB -> KobirVintageVerbFace(pluginId = focusedPlugin.id)
                         DawPluginType.KOBIR_H_DELAY -> KobirHDelayFace(pluginId = focusedPlugin.id)

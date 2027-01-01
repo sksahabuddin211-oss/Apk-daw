@@ -107,7 +107,7 @@ fun KobirHDelayFace(
     ) {
         V2PluginTopBar(
             brandPrefix = "KOBIR",
-            pluginTitle = "H-DELAY",
+            pluginTitle = "H-DELAY ⭐",
             accent = ledAmber,
             bgTop = Color(0xFF1C1814),
             bgBottom = Color(0xFF0E0C0A),

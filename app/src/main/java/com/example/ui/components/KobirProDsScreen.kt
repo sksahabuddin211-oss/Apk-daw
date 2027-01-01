@@ -100,7 +100,7 @@ fun KobirProDsFace(pluginId: Int, modifier: Modifier = Modifier) {
     ) {
         V2PluginTopBar(
             brandPrefix = "KOBIR",
-            pluginTitle = "Pro•DS",
+            pluginTitle = "Pro•DS ⭐",
             accent = lime,
             bgTop = Color(0xFF2D2F35),
             bgBottom = Color(0xFF202126),

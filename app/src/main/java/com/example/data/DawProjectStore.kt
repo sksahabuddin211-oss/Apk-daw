@@ -4,9 +4,6 @@ import android.content.Context
 import com.example.audio.AudioEditorEngine
 import com.example.audio.AutomationPoint
 import com.example.audio.BitDepth
-import com.example.audio.Cl1bArMode
-import com.example.audio.Cl1bMeterMode
-import com.example.audio.Cl1bSidechainMode
 import com.example.audio.ClarityAiState
 import com.example.audio.ClarityAnalysisMode
 import com.example.audio.ClarityModelType
@@ -16,6 +13,7 @@ import com.example.audio.DawFxPlugin
 import com.example.audio.DawMasterFx
 import com.example.audio.DawPluginType
 import com.example.audio.DawTrack
+import com.example.audio.FreshAirFlavor
 import com.example.audio.FreshAirState
 import com.example.audio.HDelayNoteDiv
 import com.example.audio.HDelayState
@@ -43,7 +41,6 @@ import com.example.audio.ProQFilterType
 import com.example.audio.ProQProcessingMode
 import com.example.audio.ProQState
 import com.example.audio.ProRackState
-import com.example.audio.TubeCl1bState
 import com.example.audio.VintageVerbAlgo
 import com.example.audio.VintageVerbColor
 import com.example.audio.VintageVerbState
@@ -287,7 +284,6 @@ object DawProjectStore {
                 DawPluginType.KOBIR_PRO_Q -> proQSnap[p.id]?.let { pluginStates.put(key, encodeProQ(it)) }
                 DawPluginType.KOBIR_PRO_DS -> pluginStates.put(key, encodeProDs(KobirV2Store.proDs.current(p.id)))
                 DawPluginType.KOBIR_CLARITY_AI -> pluginStates.put(key, encodeClarity(KobirV2Store.clarityAi.current(p.id)))
-                DawPluginType.KOBIR_TUBE_CL1B -> pluginStates.put(key, encodeCl1b(KobirV2Store.tubeCl1b.current(p.id)))
                 DawPluginType.KOBIR_FRESH_AIR -> pluginStates.put(key, encodeFreshAir(KobirV2Store.freshAir.current(p.id)))
                 DawPluginType.KOBIR_VINTAGE_VERB -> pluginStates.put(key, encodeVintageVerb(KobirV2Store.vintageVerb.current(p.id)))
                 DawPluginType.KOBIR_H_DELAY -> pluginStates.put(key, encodeHDelay(KobirV2Store.hDelay.current(p.id)))
@@ -468,7 +464,6 @@ object DawProjectStore {
                     DawPluginType.KOBIR_PRO_Q -> KobirProQStore.restoreState(p.id, decodeProQ(obj))
                     DawPluginType.KOBIR_PRO_DS -> KobirV2Store.proDs.update(p.id) { decodeProDs(obj) }
                     DawPluginType.KOBIR_CLARITY_AI -> KobirV2Store.clarityAi.update(p.id) { decodeClarity(obj) }
-                    DawPluginType.KOBIR_TUBE_CL1B -> KobirV2Store.tubeCl1b.update(p.id) { decodeCl1b(obj) }
                     DawPluginType.KOBIR_FRESH_AIR -> KobirV2Store.freshAir.update(p.id) { decodeFreshAir(obj) }
                     DawPluginType.KOBIR_VINTAGE_VERB -> KobirV2Store.vintageVerb.update(p.id) { decodeVintageVerb(obj) }
                     DawPluginType.KOBIR_H_DELAY -> KobirV2Store.hDelay.update(p.id) { decodeHDelay(obj) }
@@ -548,6 +543,7 @@ object DawProjectStore {
         put("analyzerMode", s.analyzerMode.name)
         put("fftSize", s.fftSize.name)
         put("analyzerSpeed", s.analyzerSpeed.name)
+        put("autoGain", s.autoGain)
         put("bands", JSONArray().apply {
             s.bands.forEach { b ->
                 put(
@@ -602,6 +598,7 @@ object DawProjectStore {
             analyzerMode = runCatching { ProQAnalyzerMode.valueOf(o.optString("analyzerMode")) }.getOrDefault(ProQAnalyzerMode.POST_EQ),
             fftSize = runCatching { ProQFftSize.valueOf(o.optString("fftSize")) }.getOrDefault(ProQFftSize.FFT_4096),
             analyzerSpeed = runCatching { ProQAnalyzerSpeed.valueOf(o.optString("analyzerSpeed")) }.getOrDefault(ProQAnalyzerSpeed.MEDIUM),
+            autoGain = o.optBoolean("autoGain", false),
             presetName = o.optString("presetName", "Custom")
         )
     }
@@ -649,34 +646,13 @@ object DawProjectStore {
         bypass = o.optBoolean("bypass", false)
     )
 
-    private fun encodeCl1b(s: TubeCl1bState) = JSONObject().apply {
-        put("presetName", s.presetName); put("gainDb", s.gainDb.toDouble()); put("ratio", s.ratio.toDouble())
-        put("thresholdDb", s.thresholdDb.toDouble()); put("attackMs", s.attackMs.toDouble()); put("releaseSec", s.releaseSec.toDouble())
-        put("arMode", s.arMode.name); put("meterMode", s.meterMode.name); put("sidechainMode", s.sidechainMode.name)
-        put("dryWet", s.dryWet.toDouble()); put("tubeDrive", s.tubeDrive.toDouble()); put("outputGainDb", s.outputGainDb.toDouble())
-        put("bypass", s.bypass)
-    }
-
-    private fun decodeCl1b(o: JSONObject) = TubeCl1bState(
-        presetName = o.optString("presetName", "Smooth Studio Vocal"),
-        gainDb = o.optDouble("gainDb", 4.0).toFloat(),
-        ratio = o.optDouble("ratio", 3.5).toFloat(),
-        thresholdDb = o.optDouble("thresholdDb", -18.0).toFloat(),
-        attackMs = o.optDouble("attackMs", 12.0).toFloat(),
-        releaseSec = o.optDouble("releaseSec", 0.25).toFloat(),
-        arMode = runCatching { Cl1bArMode.valueOf(o.optString("arMode")) }.getOrDefault(Cl1bArMode.FIX_MAN),
-        meterMode = runCatching { Cl1bMeterMode.valueOf(o.optString("meterMode")) }.getOrDefault(Cl1bMeterMode.COMPRESSION),
-        sidechainMode = runCatching { Cl1bSidechainMode.valueOf(o.optString("sidechainMode")) }.getOrDefault(Cl1bSidechainMode.INT),
-        dryWet = o.optDouble("dryWet", 1.0).toFloat(),
-        tubeDrive = o.optDouble("tubeDrive", 0.28).toFloat(),
-        outputGainDb = o.optDouble("outputGainDb", 0.0).toFloat(),
-        bypass = o.optBoolean("bypass", false)
-    )
-
     private fun encodeFreshAir(s: FreshAirState) = JSONObject().apply {
         put("presetName", s.presetName); put("midAir", s.midAir.toDouble()); put("highAir", s.highAir.toDouble())
-        put("linked", s.linked); put("trimDb", s.trimDb.toDouble()); put("dryWet", s.dryWet.toDouble())
-        put("harmonicEnabled", s.harmonicEnabled); put("harmonicAmount", s.harmonicAmount.toDouble()); put("bypass", s.bypass)
+        put("linked", s.linked); put("trimDb", s.trimDb.toDouble()); put("inputGainDb", s.inputGainDb.toDouble())
+        put("dryWet", s.dryWet.toDouble()); put("harmonicEnabled", s.harmonicEnabled)
+        put("harmonicAmount", s.harmonicAmount.toDouble()); put("oversampling", s.oversampling)
+        put("midSideMode", s.midSideMode); put("bypass", s.bypass)
+        put("flavor", s.flavor.name); put("sibilanceGuard", s.sibilanceGuard); put("autoTrim", s.autoTrim)
     }
 
     private fun decodeFreshAir(o: JSONObject) = FreshAirState(
@@ -685,10 +661,16 @@ object DawProjectStore {
         highAir = o.optDouble("highAir", 30.0).toFloat(),
         linked = o.optBoolean("linked", false),
         trimDb = o.optDouble("trimDb", 0.0).toFloat(),
+        inputGainDb = o.optDouble("inputGainDb", 0.0).toFloat(),
         dryWet = o.optDouble("dryWet", 1.0).toFloat(),
         harmonicEnabled = o.optBoolean("harmonicEnabled", false),
         harmonicAmount = o.optDouble("harmonicAmount", 0.25).toFloat(),
-        bypass = o.optBoolean("bypass", false)
+        oversampling = o.optInt("oversampling", 2).coerceIn(1, 2),
+        midSideMode = o.optBoolean("midSideMode", false),
+        bypass = o.optBoolean("bypass", false),
+        flavor = runCatching { FreshAirFlavor.valueOf(o.optString("flavor")) }.getOrDefault(FreshAirFlavor.SILKY),
+        sibilanceGuard = o.optBoolean("sibilanceGuard", true),
+        autoTrim = o.optBoolean("autoTrim", true)
     )
 
     private fun encodeVintageVerb(s: VintageVerbState) = JSONObject().apply {

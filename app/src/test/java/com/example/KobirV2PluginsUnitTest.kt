@@ -1,6 +1,5 @@
 package com.example
 
-import com.example.audio.Cl1bArMode
 import com.example.audio.ClarityAiState
 import com.example.audio.ClarityAnalysisMode
 import com.example.audio.ClarityModelType
@@ -17,7 +16,6 @@ import com.example.audio.KobirFreshAirEngine
 import com.example.audio.KobirHDelayEngine
 import com.example.audio.KobirMasterLevelEngine
 import com.example.audio.KobirProDsEngine
-import com.example.audio.KobirTubeCl1bEngine
 import com.example.audio.KobirVintageVerbEngine
 import com.example.audio.MasterDitherMode
 import com.example.audio.MasterLevelState
@@ -25,7 +23,6 @@ import com.example.audio.MultitrackDawEngine
 import com.example.audio.ProDsBandMode
 import com.example.audio.ProDsDetectMode
 import com.example.audio.ProDsState
-import com.example.audio.TubeCl1bState
 import com.example.audio.VintageVerbAlgo
 import com.example.audio.VintageVerbColor
 import com.example.audio.VintageVerbState
@@ -122,26 +119,6 @@ class KobirV2PluginsUnitTest {
     }
 
     @Test
-    fun tubeCl1bCompressesAndHonorsSaturationBypass() {
-        val sr = 48000.0
-        val n = 12000
-        val base = sine(n, sr, 300.0, 0.7)
-        for (ar in Cl1bArMode.entries) {
-            val l = base.copyOf()
-            val r = base.copyOf()
-            val engine = KobirTubeCl1bEngine(sr)
-            val gr = engine.processBlock(l, r, n, TubeCl1bState(thresholdDb = -24f, ratio = 6f, gainDb = 0f, arMode = ar))
-            assertTrue("CL1B $ar must be finite", allFinite(l, r))
-            assertTrue("CL1B $ar must engage gain reduction (gr=$gr)", gr <= -0.5f || engine.vuCompDb <= -0.5f)
-        }
-        val lBypass = base.copyOf()
-        val rBypass = base.copyOf()
-        val engine2 = KobirTubeCl1bEngine(sr)
-        engine2.processBlock(lBypass, rBypass, n, TubeCl1bState(thresholdDb = -24f, saturationBypass = true, tubeDrive = 0.8f))
-        assertTrue("CL1B saturation bypass must be finite", allFinite(lBypass, rBypass))
-    }
-
-    @Test
     fun freshAirEnhancesAndHandlesTrimAndHarmonics() {
         val sr = 48000.0
         val n = 4096
@@ -228,7 +205,7 @@ class KobirV2PluginsUnitTest {
             name = "Vocal Bus",
             gainDb = 0f,
             pan = 0f,
-            fxPlugins = listOf(DawFxPlugin(id = 901, type = DawPluginType.KOBIR_TUBE_CL1B, enabled = true, mix = 1f))
+            fxPlugins = listOf(DawFxPlugin(id = 901, type = DawPluginType.KOBIR_PRO_DS, enabled = true, mix = 1f))
         )
         val directTrack = DawTrack(
             id = 1,

@@ -89,7 +89,7 @@ fun KobirVintageVerbFace(
     ) {
         V2PluginTopBar(
             brandPrefix = "KOBIR",
-            pluginTitle = "VINTAGE VERB",
+            pluginTitle = "VINTAGE VERB ⭐",
             accent = cAmber,
             bgTop = Color(0xFF340710),
             bgBottom = Color(0xFF21040A),

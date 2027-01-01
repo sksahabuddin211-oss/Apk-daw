@@ -168,7 +168,6 @@ fun DawFullscreenPluginOverlay(
                 DawPluginType.KOBIR_PRO_Q -> KobirProQFace(pluginId = activePluginId)
                 DawPluginType.KOBIR_PRO_DS -> KobirProDsFace(pluginId = activePluginId)
                 DawPluginType.KOBIR_CLARITY_AI -> KobirClarityAiFace(pluginId = activePluginId)
-                DawPluginType.KOBIR_TUBE_CL1B -> KobirTubeCl1bFace(pluginId = activePluginId)
                 DawPluginType.KOBIR_FRESH_AIR -> KobirFreshAirFace(pluginId = activePluginId)
                 DawPluginType.KOBIR_VINTAGE_VERB -> KobirVintageVerbFace(pluginId = activePluginId)
                 DawPluginType.KOBIR_H_DELAY -> KobirHDelayFace(pluginId = activePluginId)

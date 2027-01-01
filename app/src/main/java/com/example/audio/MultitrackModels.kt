@@ -64,37 +64,19 @@ enum class DawPluginType(
     val displayName: String,
     val shortCode: String,
     val category: String,
-    val group: PluginCategory
+    val group: PluginCategory,
+    val isCurated: Boolean = true
 ) {
-    KOBIR_PRO_Q("Kobir Pro-Q", "Pro-Q", "24-Band Dyn/Lin EQ", PluginCategory.EQ_TONE),
-    KOBIR_PRO_DS("Kobir Pro-DS", "Pro-DS", "Intelligent De-Esser", PluginCategory.DYNAMICS),
-    KOBIR_CLARITY_AI("Kobir Clarity AI", "Clarity", "Neural Voice Clean", PluginCategory.RESTORATION),
-    KOBIR_TUBE_CL1B("Kobir Tube-CL1B", "CL 1B", "Optical Tube Comp", PluginCategory.DYNAMICS),
-    KOBIR_FRESH_AIR("Kobir Fresh Air", "FreshAir", "Dynamic Air Enhancer", PluginCategory.ENHANCER),
-    KOBIR_VINTAGE_VERB("Kobir VintageVerb", "V-Verb", "22-Algo FDN Reverb", PluginCategory.SPACE),
-    KOBIR_H_DELAY("Kobir H-Delay", "H-Delay", "Hybrid Analog Delay", PluginCategory.SPACE),
-    KOBIR_MASTER_LEVEL("Kobir MasterLevel", "MstrLvl", "LUFS True-Peak Lim", PluginCategory.MASTERING),
-    // 20-Plugin Pro Rack Suite (Native C++17 DSP + Waves-inspired Hardware UIs)
-    KOBIR_FET_76("Kobir FET-76", "FET-76", "FET Limiting Amp", PluginCategory.DYNAMICS),
-    KOBIR_LA_2A("Kobir Opto-2A", "Opto-2A", "Optical Leveler", PluginCategory.DYNAMICS),
-    KOBIR_API_2500("Kobir Punch-2500", "P-2500", "VCA Bus Comp", PluginCategory.DYNAMICS),
-    KOBIR_SSL_BUS("Kobir Console Bus", "C-Bus", "G-Series Glue", PluginCategory.MASTERING),
-    KOBIR_MULTIBAND_COMP("Kobir Pro-MB", "Pro-MB", "4-Band Dynamics", PluginCategory.DYNAMICS),
-    KOBIR_TRANSIENT_SHAPER("Kobir Transient", "Trans", "Attack/Sustain", PluginCategory.DYNAMICS),
-    KOBIR_NOISE_GATE("Kobir Gate-X", "Gate-X", "Vocal Gate/Exp", PluginCategory.RESTORATION),
-    KOBIR_DYNAMIC_RESO("Kobir ResoClean", "ResoCln", "Resonance Tamer", PluginCategory.RESTORATION),
-    KOBIR_PULTEC_EQ("Kobir Tube-EQP1", "EQP-1", "Passive Tube EQ", PluginCategory.EQ_TONE),
-    KOBIR_NEVE_1073("Kobir Brit-73", "Brit-73", "Class-A Pre & EQ", PluginCategory.EQ_TONE),
-    KOBIR_API_550("Kobir Q-550", "Q-550", "Proportional-Q EQ", PluginCategory.EQ_TONE),
-    KOBIR_TILT_EQ("Kobir ToneTilt", "TiltEQ", "Musical Balance EQ", PluginCategory.EQ_TONE),
-    KOBIR_VOCAL_DOUBLER("Kobir Doubler", "Doubler", "Stereo Vocal Wide", PluginCategory.SPACE),
-    KOBIR_CHORUS_ENS("Kobir Chorus-X", "Chorus", "4-Voice BBD Ens", PluginCategory.SPACE),
-    KOBIR_FLANGER_JET("Kobir Flanger", "Flanger", "Thru-Zero Jet", PluginCategory.SPACE),
-    KOBIR_PHASER_74("Kobir Phaser-74", "Phaser", "6-Stage Analog", PluginCategory.SPACE),
-    KOBIR_TAPE_SAT("Kobir Tape-J37", "TapeJ37", "Magnetic Tape Sat", PluginCategory.ENHANCER),
-    KOBIR_EXCITER_AURAL("Kobir Exciter", "Exciter", "Harmonic Enhancer", PluginCategory.ENHANCER),
-    KOBIR_STEREO_IMAGER("Kobir Imager-MS", "Imager", "M/S Stereo Field", PluginCategory.MASTERING),
-    KOBIR_VOCAL_RIDER("Kobir VocalRider", "Rider", "Auto Level Ride", PluginCategory.DYNAMICS)
+    KOBIR_PRO_Q("Kobir Pro-Q ⭐", "Pro-Q⭐", "24-Band Dyn/Lin EQ", PluginCategory.EQ_TONE, true),
+    KOBIR_PRO_DS("Kobir Pro-DS ⭐", "Pro-DS⭐", "Intelligent De-Esser", PluginCategory.DYNAMICS, true),
+    KOBIR_CLARITY_AI("Kobir Clarity AI ⭐", "Clarity⭐", "RNNoise Voice AI", PluginCategory.RESTORATION, true),
+    KOBIR_FRESH_AIR("Kobir Fresh Air ⭐", "FreshAir⭐", "Dynamic Air Enhancer", PluginCategory.ENHANCER, true),
+    KOBIR_VINTAGE_VERB("Kobir VintageVerb ⭐", "V-Verb⭐", "22-Algo FDN Reverb", PluginCategory.SPACE, true),
+    KOBIR_H_DELAY("Kobir H-Delay ⭐", "H-Delay⭐", "Hybrid Analog Delay", PluginCategory.SPACE, true),
+    KOBIR_MASTER_LEVEL("Kobir MasterLevel", "MstrLvl", "LUFS True-Peak Lim", PluginCategory.MASTERING, true),
+    KOBIR_NOISE_GATE("Kobir Gate-X", "Gate-X", "Vocal Gate/Exp", PluginCategory.RESTORATION, true),
+    KOBIR_VOCAL_DOUBLER("Kobir Doubler", "Doubler", "Stereo Vocal Wide", PluginCategory.SPACE, true),
+    KOBIR_TAPE_SAT("Kobir Tape-J37", "TapeJ37", "Magnetic Tape Sat", PluginCategory.ENHANCER, true)
 }
 
 /**

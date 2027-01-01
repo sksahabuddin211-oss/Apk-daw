@@ -381,7 +381,7 @@ class AudioEngineUnitTest {
 
         val masterChain = listOf(
             DawFxPlugin(id = 501, type = DawPluginType.KOBIR_PRO_Q, enabled = true, slotIndex = 0, mix = 1f),
-            DawFxPlugin(id = 502, type = DawPluginType.KOBIR_TUBE_CL1B, enabled = true, slotIndex = 1, mix = 0.8f),
+            DawFxPlugin(id = 502, type = DawPluginType.KOBIR_PRO_DS, enabled = true, slotIndex = 1, mix = 0.8f),
             DawFxPlugin(id = 503, type = DawPluginType.KOBIR_FRESH_AIR, enabled = true, slotIndex = 2, mix = 0.7f),
             DawFxPlugin(id = 504, type = DawPluginType.KOBIR_MASTER_LEVEL, enabled = true, slotIndex = 9, mix = 1f)
         )

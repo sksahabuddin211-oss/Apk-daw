@@ -52,6 +52,7 @@ class KobirClarityAiEngine(private var sr: Double = 48000.0) {
     private val chR = ChannelState(fftSize, bins)
     private val dryDelayL = FloatArray(fftSize)
     private val dryDelayR = FloatArray(fftSize)
+    private val savedL = FloatArray(fftSize)
     private var dryDelayIdx = 0
     private var bootstrapHops = 0
     private var hopPos = 0
@@ -283,21 +284,10 @@ class KobirClarityAiEngine(private var sr: Double = 48000.0) {
             meterRemovedDb = nativeTel[2]
             vadActive = nativeTel[3] > 0.5f
             aiActivity = nativeTel[4]
-            val inNorm = ((meterInDb + 60f) / 60f).coerceIn(0f, 1f)
-            val clNorm = ((meterOutDb + 60f) / 60f).coerceIn(0f, 1f)
-            val rmNorm = ((meterRemovedDb + 60f) / 60f).coerceIn(0f, 1f)
-            val weights = when (state.model) {
-                ClarityModelType.BROAD_VOICE -> broadWeights
-                ClarityModelType.DEEP_CLEAN -> deepWeights
-                ClarityModelType.ECO_VOICE -> ecoWeights
-            }
-            val step = (bins / specBins).coerceAtLeast(1)
+            // Real 512-pt FFT Voice vs Removed-Noise spectrum directly from native RNNoise DSP
+            KobirV2NativeBridge.getClaritySpectrum(h, uiCleanSpec, uiRemovedSpec, specBins)
             for (b in 0 until specBins) {
-                val w = weights[(b * step).coerceIn(0, bins - 1)]
-                val shape = 0.55f + 0.45f * w
-                uiInSpec[b] = uiInSpec[b] * 0.6f + (inNorm * shape).coerceIn(0f, 1f) * 0.4f
-                uiCleanSpec[b] = uiCleanSpec[b] * 0.6f + (clNorm * w).coerceIn(0f, 1f) * 0.4f
-                uiRemovedSpec[b] = uiRemovedSpec[b] * 0.6f + (rmNorm * (1.15f - w * 0.4f)).coerceIn(0f, 1f) * 0.4f
+                uiInSpec[b] = (uiCleanSpec[b] + uiRemovedSpec[b]).coerceIn(0f, 1f)
             }
             return gr
         }
@@ -344,8 +334,20 @@ class KobirClarityAiEngine(private var sr: Double = 48000.0) {
                 chL.outRing.fill(0f, hopSize, fftSize)
                 chR.outRing.fill(0f, hopSize, fftSize)
 
-                analyzeAndMask(chL, smoothAmount, state.model, null)
-                analyzeAndMask(chR, smoothAmount, state.model, if (doubleMode) null else chL.prevGain)
+                if (doubleMode) {
+                    analyzeAndMask(chL, smoothAmount, state.model, null)
+                    analyzeAndMask(chR, smoothAmount, state.model, null)
+                } else {
+                    // Linked SINGLE mode: compute mask from Mid=(L+R)*0.5 instead of Left-only
+                    System.arraycopy(chL.inRing, 0, savedL, 0, fftSize)
+                    for (j in 0 until fftSize) {
+                        chL.inRing[j] = 0.5f * (savedL[j] + chR.inRing[j])
+                    }
+                    analyzeAndMask(chL, smoothAmount, state.model, null)
+                    val sharedMask = chL.prevGain
+                    System.arraycopy(savedL, 0, chL.inRing, 0, fftSize)
+                    analyzeAndMask(chR, smoothAmount, state.model, sharedMask)
+                }
                 if (bootstrapHops < 16) bootstrapHops++
 
                 // Update compact UI visualization spectra

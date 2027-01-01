@@ -23,12 +23,6 @@ JNIEXPORT jlong JNICALL Java_com_example_audio_KobirV2NativeBridge_createClarity
 JNIEXPORT void JNICALL Java_com_example_audio_KobirV2NativeBridge_destroyClarityAi(JNIEnv*, jobject, jlong h) {
     delete reinterpret_cast<kobir_v2::ClarityAiDsp*>(h);
 }
-JNIEXPORT jlong JNICALL Java_com_example_audio_KobirV2NativeBridge_createTubeCl1b(JNIEnv*, jobject, jdouble sr) {
-    return reinterpret_cast<jlong>(new kobir_v2::TubeCl1bDsp(sr));
-}
-JNIEXPORT void JNICALL Java_com_example_audio_KobirV2NativeBridge_destroyTubeCl1b(JNIEnv*, jobject, jlong h) {
-    delete reinterpret_cast<kobir_v2::TubeCl1bDsp*>(h);
-}
 JNIEXPORT jlong JNICALL Java_com_example_audio_KobirV2NativeBridge_createFreshAir(JNIEnv*, jobject, jdouble sr) {
     return reinterpret_cast<jlong>(new kobir_v2::FreshAirDsp(sr));
 }
@@ -63,9 +57,6 @@ JNIEXPORT void JNICALL Java_com_example_audio_KobirV2NativeBridge_setSrClarityAi
 }
 JNIEXPORT void JNICALL Java_com_example_audio_KobirV2NativeBridge_resetClarityAi(JNIEnv*, jobject, jlong h) {
     if (h) reinterpret_cast<kobir_v2::ClarityAiDsp*>(h)->reset();
-}
-JNIEXPORT void JNICALL Java_com_example_audio_KobirV2NativeBridge_setSrTubeCl1b(JNIEnv*, jobject, jlong h, jdouble sr) {
-    if (h) reinterpret_cast<kobir_v2::TubeCl1bDsp*>(h)->setSampleRate(sr);
 }
 JNIEXPORT void JNICALL Java_com_example_audio_KobirV2NativeBridge_setSrFreshAir(JNIEnv*, jobject, jlong h, jdouble sr) {
     if (h) reinterpret_cast<kobir_v2::FreshAirDsp*>(h)->setSampleRate(sr);
@@ -136,56 +127,45 @@ JNIEXPORT jfloat JNICALL Java_com_example_audio_KobirV2NativeBridge_processClari
     return worst;
 }
 
-JNIEXPORT jfloat JNICALL Java_com_example_audio_KobirV2NativeBridge_processTubeCl1b(
-    JNIEnv* env, jobject, jlong h, jfloatArray lArr, jfloatArray rArr, jint count,
-    jfloat inGainDb, jfloat makeupGainDb, jfloat outGainDb, jfloat ratio,
-    jfloat threshDb, jfloat attMs, jfloat relSec, jint arMode,
-    jfloat scHpHz, jboolean scListen, jboolean midSide, jfloat link, jfloat mix,
-    jfloat drive, jfloat even, jfloat odd, jfloat analogNoise,
-    jboolean satBypass, jboolean bypass, jfloatArray outTel
+JNIEXPORT void JNICALL Java_com_example_audio_KobirV2NativeBridge_getClaritySpectrum(
+    JNIEnv* env, jobject, jlong h, jfloatArray cleanOut, jfloatArray removedOut, jint count
 ) {
-    if (!h || !lArr || !rArr || count <= 0) return 0.0f;
-    auto* p = reinterpret_cast<kobir_v2::TubeCl1bDsp*>(h);
-    jfloat tel[4]{};
-    jfloat worst = 0.0f;
-    for (jint off = 0, rem = count; rem > 0;) {
-        jint chunk = std::min(rem, kMaxV2Scratch);
-        env->GetFloatArrayRegion(lArr, off, chunk, tV2L);
-        env->GetFloatArrayRegion(rArr, off, chunk, tV2R);
-        jfloat gr = p->processBlock(tV2L, tV2R, chunk, inGainDb, makeupGainDb, outGainDb, ratio,
-                                    threshDb, attMs, relSec, arMode, scHpHz, scListen == JNI_TRUE,
-                                    midSide == JNI_TRUE, link, mix, drive, even, odd, analogNoise,
-                                    satBypass == JNI_TRUE, bypass == JNI_TRUE, tel);
-        if (gr < worst) worst = gr;
-        env->SetFloatArrayRegion(lArr, off, chunk, tV2L);
-        env->SetFloatArrayRegion(rArr, off, chunk, tV2R);
-        off += chunk; rem -= chunk;
-    }
-    if (outTel && env->GetArrayLength(outTel) >= 4) env->SetFloatArrayRegion(outTel, 0, 4, tel);
-    return worst;
+    if (!h || count <= 0) return;
+    const jint n = std::min(count, static_cast<jint>(kobir_v2::ClarityAiDsp::kSpecBins));
+    jfloat cl[kobir_v2::ClarityAiDsp::kSpecBins]{};
+    jfloat rm[kobir_v2::ClarityAiDsp::kSpecBins]{};
+    reinterpret_cast<kobir_v2::ClarityAiDsp*>(h)->getSpectrum(cl, rm, n);
+    if (cleanOut && env->GetArrayLength(cleanOut) >= n) env->SetFloatArrayRegion(cleanOut, 0, n, cl);
+    if (removedOut && env->GetArrayLength(removedOut) >= n) env->SetFloatArrayRegion(removedOut, 0, n, rm);
 }
 
 JNIEXPORT void JNICALL Java_com_example_audio_KobirV2NativeBridge_processFreshAir(
     JNIEnv* env, jobject, jlong h, jfloatArray lArr, jfloatArray rArr, jint count,
     jfloat inGainDb, jfloat midAir, jfloat highAir, jfloat trimDb,
     jboolean harmOn, jfloat harmAmt, jboolean midSide, jfloat mix,
+    jint flavor, jboolean sibilanceGuard, jboolean autoTrim, jint oversampling,
     jboolean bypass, jfloatArray outTel
 ) {
     if (!h || !lArr || !rArr || count <= 0) return;
     auto* p = reinterpret_cast<kobir_v2::FreshAirDsp*>(h);
-    jfloat tel[5]{};
+    jfloat tel[8]{};
     for (jint off = 0, rem = count; rem > 0;) {
         jint chunk = std::min(rem, kMaxV2Scratch);
         env->GetFloatArrayRegion(lArr, off, chunk, tV2L);
         env->GetFloatArrayRegion(rArr, off, chunk, tV2R);
         p->processBlock(tV2L, tV2R, chunk, inGainDb, midAir, highAir, trimDb,
                         harmOn == JNI_TRUE, harmAmt, midSide == JNI_TRUE, mix,
+                        flavor, sibilanceGuard == JNI_TRUE, autoTrim == JNI_TRUE, oversampling,
                         bypass == JNI_TRUE, tel);
         env->SetFloatArrayRegion(lArr, off, chunk, tV2L);
         env->SetFloatArrayRegion(rArr, off, chunk, tV2R);
         off += chunk; rem -= chunk;
     }
-    if (outTel && env->GetArrayLength(outTel) >= 5) env->SetFloatArrayRegion(outTel, 0, 5, tel);
+    if (outTel) {
+        const jsize len = env->GetArrayLength(outTel);
+        if (len >= 8) env->SetFloatArrayRegion(outTel, 0, 8, tel);
+        else if (len >= 5) env->SetFloatArrayRegion(outTel, 0, 5, tel);
+    }
 }
 
 JNIEXPORT void JNICALL Java_com_example_audio_KobirV2NativeBridge_processVintageVerb(

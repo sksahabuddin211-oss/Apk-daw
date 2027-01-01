@@ -61,7 +61,6 @@ import com.example.ui.components.KobirMasterLevelFace
 import com.example.ui.components.KobirProDsFace
 import com.example.ui.components.KobirProQFace
 import com.example.ui.components.KobirProRackFace
-import com.example.ui.components.KobirTubeCl1bFace
 import com.example.ui.components.KobirVintageVerbFace
 import com.example.ui.components.ProHorizontalSlider
 import com.example.ui.components.slideUpPluginAccent
@@ -159,7 +158,6 @@ fun DawMasteringScreen(daw: MultitrackDawController) {
                     DawPluginType.KOBIR_PRO_Q -> KobirProQFace(pluginId = focusedPlugin.id)
                     DawPluginType.KOBIR_PRO_DS -> KobirProDsFace(pluginId = focusedPlugin.id)
                     DawPluginType.KOBIR_CLARITY_AI -> KobirClarityAiFace(pluginId = focusedPlugin.id)
-                    DawPluginType.KOBIR_TUBE_CL1B -> KobirTubeCl1bFace(pluginId = focusedPlugin.id)
                     DawPluginType.KOBIR_FRESH_AIR -> KobirFreshAirFace(pluginId = focusedPlugin.id)
                     DawPluginType.KOBIR_VINTAGE_VERB -> KobirVintageVerbFace(pluginId = focusedPlugin.id)
                     DawPluginType.KOBIR_H_DELAY -> KobirHDelayFace(pluginId = focusedPlugin.id)
@@ -303,7 +301,7 @@ fun DawMasteringScreen(daw: MultitrackDawController) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Tap any slot to insert Pro-Q, Pro-DS, Clarity AI, Tube-CL1B, Fresh Air, VintageVerb, H-Delay or MasterLevel",
+                    text = "Tap any slot to insert Pro-Q ⭐, Pro-DS ⭐, Clarity AI ⭐, Fresh Air ⭐, VintageVerb ⭐, H-Delay ⭐ or MasterLevel",
                     fontFamily = MonoFontFamily,
                     fontSize = 7.8.sp,
                     color = Color(0xFF28303B),

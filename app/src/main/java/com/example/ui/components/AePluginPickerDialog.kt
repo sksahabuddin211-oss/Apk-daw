@@ -66,10 +66,11 @@ fun AePluginPickerDialog(
     val amber = Color(0xFFE7A94E)
 
     val filteredPlugins = remember(selectedCategory, searchQuery, lastUsed) {
+        val curated = DawPluginType.entries.filter { it.isCurated }
         val base = when (selectedCategory) {
-            PluginCategory.ALL -> DawPluginType.entries
-            PluginCategory.LAST_USED -> lastUsed.ifEmpty { DawPluginType.entries.take(5) }
-            else -> DawPluginType.entries.filter { it.group == selectedCategory }
+            PluginCategory.ALL -> curated
+            PluginCategory.LAST_USED -> lastUsed.filter { it.isCurated }.ifEmpty { curated.take(5) }
+            else -> curated.filter { it.group == selectedCategory }
         }
         val q = searchQuery.trim().lowercase()
         if (q.isEmpty()) base

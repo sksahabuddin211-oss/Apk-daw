@@ -48,9 +48,9 @@ val BuiltInProDsPresets: List<ProDsState> = listOf(
 // =============================================================================
 
 enum class ClarityModelType(val label: String, val desc: String) {
-    BROAD_VOICE("Broad Voice", "Primary & secondary voices"),
-    DEEP_CLEAN("Deep Clean", "Strong solo-speaker isolation"),
-    ECO_VOICE("ECO Voice", "Ultra-lightweight Android CPU")
+    BROAD_VOICE("Broad Voice", "Neural VO clean + air & warmth"),
+    DEEP_CLEAN("Deep Clean", "Max neural + room De-Reverb"),
+    ECO_VOICE("ECO Voice", "Gentle AC/hiss studio polish")
 }
 
 enum class ClarityAnalysisMode(val label: String) { SINGLE("SINGLE"), DOUBLE("DOUBLE") }
@@ -79,56 +79,14 @@ val BuiltInClarityPresets: List<ClarityAiState> = listOf(
 )
 
 // =============================================================================
-// 3. KOBIR TUBE-CL1B — Optical Tube Vocal Compressor Models & 11 Presets
-// =============================================================================
-
-enum class Cl1bArMode(val label: String) { FIXED("fixed"), FIX_MAN("fix./man."), MANUAL("manual") }
-enum class Cl1bMeterMode(val label: String) { INPUT("input"), COMPRESSION("comp"), OUTPUT("output") }
-enum class Cl1bSidechainMode(val label: String) { INT("int."), EXT("ext."), BUS1("bus 1"), BUS2("bus 2") }
-
-data class TubeCl1bState(
-    val presetName: String = "Smooth Studio Vocal",
-    val gainDb: Float = 4.0f,         // 0..30 dB
-    val ratio: Float = 3.5f,          // 2..10
-    val thresholdDb: Float = -18f,    // -40..+20 dB
-    val attackMs: Float = 12f,        // 0.5..300 ms
-    val releaseSec: Float = 0.25f,    // 0.05..10 s
-    val arMode: Cl1bArMode = Cl1bArMode.FIX_MAN,
-    val meterMode: Cl1bMeterMode = Cl1bMeterMode.COMPRESSION,
-    val sidechainMode: Cl1bSidechainMode = Cl1bSidechainMode.INT,
-    val sidechainListen: Boolean = false,
-    val sidechainLowCutHz: Float = 80f,
-    val stereoLink: Float = 1.0f,
-    val midSideMode: Boolean = false,
-    val dryWet: Float = 1.0f,
-    val tubeDrive: Float = 0.28f,
-    val tubeEven: Float = 0.45f,
-    val tubeOdd: Float = 0.20f,
-    val saturationBypass: Boolean = false,
-    val analogNoise: Float = 0.0f,
-    val inputGainDb: Float = 0f,
-    val outputGainDb: Float = 0f,
-    val oversampling: Int = 2,
-    val bypass: Boolean = false
-)
-
-val BuiltInCl1bPresets: List<TubeCl1bState> = listOf(
-    TubeCl1bState("Smooth Studio Vocal", 5.0f, 3.2f, -18f, 15f, 0.28f, Cl1bArMode.FIX_MAN, tubeDrive = 0.25f),
-    TubeCl1bState("Warm Male Vocal", 6.5f, 4.0f, -20f, 10f, 0.22f, Cl1bArMode.FIX_MAN, tubeDrive = 0.42f, tubeEven = 0.65f),
-    TubeCl1bState("Rich Female Vocal", 5.5f, 3.5f, -19f, 14f, 0.30f, Cl1bArMode.FIX_MAN, tubeDrive = 0.32f),
-    TubeCl1bState("Deep Radio Voice", 9.0f, 6.0f, -24f, 5f, 0.16f, Cl1bArMode.FIXED, tubeDrive = 0.48f),
-    TubeCl1bState("Audio Story Voice", 4.0f, 2.8f, -16f, 18f, 0.35f, Cl1bArMode.FIX_MAN, tubeDrive = 0.22f),
-    TubeCl1bState("Podcast Compression", 7.0f, 4.5f, -21f, 6f, 0.18f, Cl1bArMode.FIXED, tubeDrive = 0.18f),
-    TubeCl1bState("Voiceover Control", 6.0f, 4.0f, -20f, 8f, 0.20f, Cl1bArMode.FIX_MAN, tubeDrive = 0.20f),
-    TubeCl1bState("Gentle Vocal Leveling", 2.5f, 2.2f, -14f, 25f, 0.45f, Cl1bArMode.MANUAL, tubeDrive = 0.12f),
-    TubeCl1bState("Aggressive Vocal Control", 11.0f, 8.5f, -28f, 2.5f, 0.12f, Cl1bArMode.MANUAL, tubeDrive = 0.55f, tubeOdd = 0.45f),
-    TubeCl1bState("Vintage Tube Vocal", 7.5f, 4.8f, -22f, 12f, 0.42f, Cl1bArMode.FIX_MAN, tubeDrive = 0.68f, tubeEven = 0.78f, analogNoise = 0.12f),
-    TubeCl1bState("Transparent Compression", 3.0f, 2.5f, -15f, 22f, 0.38f, Cl1bArMode.MANUAL, saturationBypass = true)
-)
-
-// =============================================================================
 // 4. KOBIR FRESH AIR — Dynamic Air & Harmonic Enhancer Models & 12 Presets
 // =============================================================================
+
+enum class FreshAirFlavor(val id: Int, val label: String) {
+    SILKY(0, "SILKY"),
+    CRISP(1, "CRISP"),
+    TAPE(2, "TAPE")
+}
 
 data class FreshAirState(
     val presetName: String = "Default",
@@ -142,23 +100,26 @@ data class FreshAirState(
     val harmonicAmount: Float = 0.25f,
     val oversampling: Int = 2,
     val midSideMode: Boolean = false,
-    val bypass: Boolean = false
+    val bypass: Boolean = false,
+    val flavor: FreshAirFlavor = FreshAirFlavor.SILKY,
+    val sibilanceGuard: Boolean = true,
+    val autoTrim: Boolean = true
 )
 
 val BuiltInFreshAirPresets: List<FreshAirState> = listOf(
-    FreshAirState("Default", 20f, 30f, false, 0f),
-    FreshAirState("Natural Vocal Air", 14f, 22f, false, -0.5f),
-    FreshAirState("Studio Vocal Presence", 28f, 34f, false, -1.0f),
-    FreshAirState("Bright Male Vocal", 32f, 26f, false, -1.0f),
-    FreshAirState("Female Vocal Shine", 22f, 42f, false, -1.2f),
-    FreshAirState("Deep Voice Clarity", 38f, 24f, false, -1.0f),
-    FreshAirState("Radio Voice", 46f, 38f, false, -2.0f, harmonicEnabled = true, harmonicAmount = 0.32f),
-    FreshAirState("Podcast Brightness", 34f, 28f, false, -1.0f),
-    FreshAirState("Audio Story Vocal", 18f, 26f, false, -0.5f),
-    FreshAirState("Professional Voiceover", 26f, 30f, false, -1.0f),
-    FreshAirState("Soft High-End Enhancement", 10f, 28f, false, -0.5f),
-    FreshAirState("Cinematic Vocal Air", 24f, 48f, false, -1.5f, harmonicEnabled = true, harmonicAmount = 0.22f),
-    FreshAirState("Master Bus Air", 8f, 16f, false, -0.5f)
+    FreshAirState("Default", 20f, 30f, false, 0f, flavor = FreshAirFlavor.SILKY),
+    FreshAirState("Natural Vocal Air", 14f, 22f, false, -0.5f, flavor = FreshAirFlavor.SILKY),
+    FreshAirState("Studio Vocal Presence", 28f, 34f, false, -1.0f, flavor = FreshAirFlavor.CRISP),
+    FreshAirState("Bright Male Vocal", 32f, 26f, false, -1.0f, flavor = FreshAirFlavor.CRISP),
+    FreshAirState("Female Vocal Shine", 22f, 42f, false, -1.2f, flavor = FreshAirFlavor.SILKY),
+    FreshAirState("Deep Voice Clarity", 38f, 24f, false, -1.0f, flavor = FreshAirFlavor.CRISP),
+    FreshAirState("Radio Voice", 46f, 38f, false, -2.0f, harmonicEnabled = true, harmonicAmount = 0.32f, flavor = FreshAirFlavor.TAPE),
+    FreshAirState("Podcast Brightness", 34f, 28f, false, -1.0f, flavor = FreshAirFlavor.CRISP),
+    FreshAirState("Audio Story Vocal", 18f, 26f, false, -0.5f, flavor = FreshAirFlavor.SILKY),
+    FreshAirState("Professional Voiceover", 26f, 30f, false, -1.0f, flavor = FreshAirFlavor.SILKY),
+    FreshAirState("Soft High-End Enhancement", 10f, 28f, false, -0.5f, flavor = FreshAirFlavor.TAPE),
+    FreshAirState("Cinematic Vocal Air", 24f, 48f, false, -1.5f, harmonicEnabled = true, harmonicAmount = 0.22f, flavor = FreshAirFlavor.TAPE),
+    FreshAirState("Master Bus Air", 8f, 16f, false, -0.5f, flavor = FreshAirFlavor.TAPE)
 )
 
 // =============================================================================

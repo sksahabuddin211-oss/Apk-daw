@@ -113,6 +113,7 @@ data class ProQState(
     val analyzerResolution: Int = 96,
     val peakHold: Boolean = true,
     val showRefSpectrum: Boolean = false,
+    val autoGain: Boolean = false,
     val presetName: String = "Default Flat"
 )
 

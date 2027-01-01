@@ -8,8 +8,10 @@
 namespace kobir {
 
 static constexpr int kProQMaxBands = 24;
-static constexpr int kProQMaxStages = 8; // up to 96 dB/oct
-static constexpr int kProQLinearFirTaps = 127;
+static constexpr int kProQMaxStages = 8; // up to 96 dB/oct (16th order)
+static constexpr int kProQLinearFirTaps = 511; // high-res symmetric linear-phase FIR
+static constexpr int kProQLinearFftSize = 1024; // 23.4 Hz resolution @ 48 kHz
+static constexpr int kProQSubBlock = 16; // zipper-free dynamic EQ sub-block
 
 enum class ProQMode : int {
     ZeroLatency = 0,
@@ -92,9 +94,10 @@ public:
     explicit KobirProQProcessor(double sampleRate = 48000.0);
 
     void setSampleRate(double sampleRate) noexcept;
-    void setProcessingMode(ProQMode mode) noexcept { mode_ = mode; firDirty_ = true; }
+    void setProcessingMode(ProQMode mode) noexcept;
     void setChannelModeMs(bool msMode) noexcept { msMode_ = msMode; }
     void setGlobalBypass(bool bypass) noexcept { globalBypass_ = bypass; }
+    void setAutoGain(bool enabled) noexcept { autoGainEnabled_ = enabled; }
     void setOutputGainDb(double gainDb) noexcept;
     void setBand(int index, const BandParams& params) noexcept;
     void clearBand(int index) noexcept;
@@ -107,39 +110,65 @@ public:
     double bandGainDeltaDb(int index) const noexcept;
     double stereoWidth() const noexcept { return stereoWidth_; }
     double worstDynGrDb() const noexcept { return worstDynGr_; }
+    double autoGainDb() const noexcept;
 
 private:
     void rebuildActiveBands() noexcept;
     void updateBandCoeffs(int idx, double dynDeltaDb, bool naturalPhase) noexcept;
+    void updateAllBandCoeffs() noexcept;
+    void updateOsFilter() noexcept;
     void rebuildLinearPhaseFir() noexcept;
+    void fftInPlace(double* re, double* im, bool inverse) const noexcept;
+
     static void computeRbj(FilterType type, double freqHz, double gainDb, double q,
-                            double sr, bool naturalPhase, Biquad64& out) noexcept;
+                            double sr, Biquad64& out) noexcept;
+    static void computeFirstOrderCut(bool highPass, double freqHz, double sr, Biquad64& out) noexcept;
+    static int computeCutStages(int slopeDbOct, bool& hasFirstOrder) noexcept;
+    static double butterworthStageQ(int totalOrder, int stageIdx, bool hasFirstOrder) noexcept;
 
     double sampleRate_{48000.0};
     ProQMode mode_{ProQMode::ZeroLatency};
     bool msMode_{false};
     bool globalBypass_{false};
+    bool autoGainEnabled_{false};
     double targetOutGain_{1.0};
     double smoothOutGain_{1.0};
     double smoothBypassMix_{1.0};
     double stereoWidth_{1.0};
     double worstDynGr_{0.0};
 
+    // Smooth optical Auto Gain state
+    double rmsDry_{0.0};
+    double rmsWet_{0.0};
+    double autoGain_{1.0};
+
+    // Natural Phase 2x oversampling state
+    Biquad64 osLp_;
+    double prevOsInL_{0.0};
+    double prevOsInR_{0.0};
+
+    // Spectral broadband reference envelope (for resonance-adaptive taming)
+    double specFloorEnv_{0.05};
+
     std::array<BandParams, kProQMaxBands> bands_{};
     std::array<std::array<Biquad64, kProQMaxStages>, kProQMaxBands> stages_{};
     std::array<std::array<Biquad64, kProQMaxStages>, kProQMaxBands> tiltHigh_{};
     std::array<Biquad64, kProQMaxBands> scFilters_{};
+    std::array<Biquad64, kProQMaxBands> soloFilters_{};
     std::array<double, kProQMaxBands> dynEnv_{};
     std::array<double, kProQMaxBands> dynDeltaDb_{};
     std::array<int, kProQMaxBands> stageCount_{};
+    std::array<bool, kProQMaxBands> stageHasFirstOrder_{};
     std::array<int, kProQMaxBands> activeBandIndices_{};
     int activeBandCount_{0};
 
-    // Linear-phase symmetric FIR kernel state
+    // Linear-phase 511-tap symmetric FIR kernel + delay-matched dry line
     bool firDirty_{true};
     std::array<double, kProQLinearFirTaps> firKernel_{};
     std::array<double, kProQLinearFirTaps> firHistL_{};
     std::array<double, kProQLinearFirTaps> firHistR_{};
+    std::array<double, kProQLinearFirTaps> dryDelayL_{};
+    std::array<double, kProQLinearFirTaps> dryDelayR_{};
     int firWriteIdx_{0};
 };
 

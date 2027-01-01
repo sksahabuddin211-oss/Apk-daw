@@ -121,6 +121,7 @@ fun KobirProQFace(
     var liveInDb by remember { mutableFloatStateOf(-60f) }
     var liveOutDb by remember { mutableFloatStateOf(-60f) }
     var widthReadout by remember { mutableFloatStateOf(1f) }
+    var autoGainDb by remember { mutableFloatStateOf(0f) }
 
     // High-speed ~40 Hz FFT analyzer loop off the Main thread with zero heap allocations per frame
     LaunchedEffect(pluginId, state.analyzerMode, state.fftSize, state.analyzerSpeed, state.analyzerResolution, tiltSlope) {
@@ -152,6 +153,9 @@ fun KobirProQFace(
                 if (abs(eng.stereoWidth - widthReadout) > 0.02f) {
                     widthReadout = eng.stereoWidth
                 }
+                if (abs(eng.autoGainDb - autoGainDb) > 0.05f) {
+                    autoGainDb = eng.autoGainDb
+                }
             }
             specTick++
             delay(25L)
@@ -178,7 +182,7 @@ fun KobirProQFace(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("KOBIR", fontFamily = MonoFontFamily, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFFE2E8F0))
-                Text("Pro•Q", fontFamily = MonoFontFamily, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = amberGold)
+                Text("Pro•Q ⭐", fontFamily = MonoFontFamily, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = amberGold)
                 if (KobirProQNativeBridge.isNativeAvailable) {
                     Text("C++", fontFamily = MonoFontFamily, fontSize = 7.sp, fontWeight = FontWeight.Bold, color = LedGreenSafe)
                 }
@@ -469,6 +473,13 @@ fun KobirProQFace(
             CompactPill(if (state.showRefSpectrum) "REF ON" else "CAP REF", true, if (state.showRefSpectrum) LedAmberWarn else Color(0xFF94A3B8)) {
                 if (!state.showRefSpectrum) specEngine.captureReference()
                 KobirProQStore.update(pluginId, false) { it.copy(showRefSpectrum = !it.showRefSpectrum) }
+            }
+            CompactPill(
+                if (state.autoGain) "AUTO ${if (autoGainDb > 0.05f) "+" else ""}${"%.1f".format(autoGainDb)}dB" else "AUTO",
+                true,
+                if (state.autoGain) Color(0xFF38BDF8) else Color(0xFF64748B)
+            ) {
+                KobirProQStore.update(pluginId, false) { it.copy(autoGain = !it.autoGain) }
             }
             Text("W:${(widthReadout * 100).roundToInt()}%", fontFamily = MonoFontFamily, fontSize = 8.sp, color = Color(0xFF94A3B8))
             CompactPill("OUT ${if (state.outputGainDb >= 0f) "+" else ""}${"%.1f".format(state.outputGainDb)}dB", true, LedGreenSafe) {

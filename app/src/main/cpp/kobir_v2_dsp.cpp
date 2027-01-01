@@ -1,6 +1,8 @@
 #include "kobir_v2_dsp.h"
+#include "rnnoise/rnnoise.h"
 #include <algorithm>
 #include <cstring>
+#include <mutex>
 
 namespace kobir_v2 {
 
@@ -64,6 +66,10 @@ void ProDsDsp::setSampleRate(double sr) {
     size_t sz = std::max<size_t>(1024, static_cast<size_t>(sr_ * 0.016) + 16);
     laL_.assign(sz, 0.0f); laR_.assign(sz, 0.0f);
     laIdx_ = 0; lastHp_ = lastLp_ = -1.0;
+    lastSplitGrL_ = lastSplitGrR_ = 0.0;
+    prevDetL_ = prevDetR_ = 0.0;
+    bodyLpL_.setLowPass(2800.0, sr_, 0.7071);
+    bodyLpR_.copyFrom(bodyLpL_);
 }
 float ProDsDsp::processBlock(float* l, float* r, int count,
                              float threshDb, float rangeDb, float hpHz, float lpHz,
@@ -76,17 +82,27 @@ float ProDsDsp::processBlock(float* l, float* r, int count,
         if (outTel) { outTel[0] = -60.0f; outTel[1] = -60.0f; outTel[2] = 0.0f; outTel[3] = peakHoldDb_; }
         return 0.0f;
     }
-    const double safeHp = clampd(hpHz, 2000.0, 18000.0);
+    const double safeHp = clampd(hpHz, 2000.0, std::min(18000.0, sr_ * 0.42));
     const double safeLp = clampd(lpHz, safeHp + 400.0, std::max(safeHp + 400.0, sr_ * 0.46));
     if (std::fabs(safeHp - lastHp_) > 15.0) {
-        scHpL_.setHighPass(safeHp, sr_, 0.85); scHpR_.copyFrom(scHpL_);
-        splitHpL_.setHighPass(safeHp, sr_, 0.7071); splitHpR_.copyFrom(splitHpL_);
+        // 4th-order (24 dB/oct) high-pass sidechain so 2-3 kHz vowels don't leak into detector
+        scHp1L_.setHighPass(safeHp, sr_, 0.5412); scHp1R_.copyFrom(scHp1L_);
+        scHp2L_.setHighPass(safeHp, sr_, 1.3065); scHp2R_.copyFrom(scHp2L_);
         lastHp_ = safeHp;
+        lastSplitGrL_ = lastSplitGrR_ = 999.0; // force split bell refresh
     }
     if (std::fabs(safeLp - lastLp_) > 15.0) {
-        scLpL_.setLowPass(safeLp, sr_, 0.85); scLpR_.copyFrom(scLpL_);
+        // 4th-order (24 dB/oct) low-pass sidechain to focus strictly on sibilant band
+        scLp1L_.setLowPass(safeLp, sr_, 0.5412); scLp1R_.copyFrom(scLp1L_);
+        scLp2L_.setLowPass(safeLp, sr_, 1.3065); scLp2R_.copyFrom(scLp2L_);
         lastLp_ = safeLp;
+        lastSplitGrL_ = lastSplitGrR_ = 999.0;
     }
+
+    const double splitFc = std::sqrt(safeHp * safeLp);
+    const double bwOct = std::max(0.25, std::log2(safeLp / safeHp));
+    const double splitQ = clampd(1.0 / (2.0 * std::sinh(0.34657359 * bwOct)), 0.45, 5.0);
+
     const double targetInG = dbToLin(clampd(inDb, -24.0, 24.0));
     const double targetOutG = dbToLin(clampd(outDb, -24.0, 24.0));
     if (!init_) {
@@ -97,12 +113,19 @@ float ProDsDsp::processBlock(float* l, float* r, int count,
     const double minG = dbToLin(-clampd(rangeDb, 0.0, 24.0));
     const double safeLink = clampd(link, 0.0, 1.0);
     const int laSz = static_cast<int>(laL_.size());
-    const int laSmp = std::clamp(static_cast<int>(clampd(lookaheadMs, 0.0, 15.0) * 0.001 * sr_), 0, laSz - 2);
-    const double att = std::exp(-1.0 / ((singleVocal ? 0.0012 : 0.0022) * sr_));
-    const double rel = std::exp(-1.0 / ((singleVocal ? 0.042 : 0.070) * sr_));
-    const double rmsC = std::exp(-1.0 / (0.018 * sr_));
-    const double grSm = std::exp(-1.0 / (0.0022 * sr_));
-    const double ovsBoost = oversampling >= 4 ? 1.06 : (oversampling >= 2 ? 1.03 : 1.0);
+    const double clampedLaMs = clampd(lookaheadMs, 0.0, 15.0);
+    const int laSmp = std::clamp(static_cast<int>(clampedLaMs * 0.001 * sr_), 0, laSz - 2);
+
+    // Lookahead-matched smoothing so gain dips transparently right BEFORE the "S" hits
+    const double attSec = singleVocal ? 0.0010 : 0.0018;
+    const double relSec = singleVocal ? 0.040 : 0.068;
+    const double att = std::exp(-1.0 / (attSec * sr_));
+    const double rel = std::exp(-1.0 / (relSec * sr_));
+    const double bodyAtt = std::exp(-1.0 / (0.004 * sr_));
+    const double bodyRel = std::exp(-1.0 / (0.055 * sr_));
+    const double grSmoothSec = std::max(0.0015, std::min(0.006, 0.0012 + clampedLaMs * 0.00035));
+    const double grSm = std::exp(-1.0 / (grSmoothSec * sr_));
+    const int osSteps = oversampling >= 4 ? 4 : (oversampling >= 2 ? 2 : 1);
 
     float inPk = 0.0f, outPk = 0.0f;
     double worstGr = 1.0;
@@ -117,11 +140,16 @@ float ProDsDsp::processBlock(float* l, float* r, int count,
         const float ip = static_cast<float>(std::max(std::fabs(dryL), std::fabs(dryR)));
         if (ip > inPk) inPk = ip;
 
+        // Encode into processing domain (TRUE Stereo / Mid / Side de-essing!)
         double procL = dryL, procR = dryR;
-        if (channelMode == 1) { // MID
-            double m = 0.5 * (dryL + dryR); procL = m; procR = m;
-        } else if (channelMode == 2) { // SIDE
-            double s = 0.5 * (dryL - dryR); procL = s; procR = -s;
+        if (channelMode == 1) { // MID only
+            const double m = 0.5 * (dryL + dryR);
+            const double s = 0.5 * (dryL - dryR);
+            procL = m; procR = s;
+        } else if (channelMode == 2) { // SIDE only
+            const double s = 0.5 * (dryL - dryR);
+            const double m = 0.5 * (dryL + dryR);
+            procL = s; procR = m;
         }
 
         laL_[laIdx_] = static_cast<float>(dryL);
@@ -131,8 +159,13 @@ float ProDsDsp::processBlock(float* l, float* r, int count,
         const double delL = laL_[rd], delR = laR_[rd];
         if (++laIdx_ >= laSz) laIdx_ = 0;
 
-        const double detL = scLpL_.process(scHpL_.process(procL));
-        const double detR = scLpR_.process(scHpR_.process(procR));
+        // 24 dB/oct sidechain bandpass detector
+        const double detTargetL = (channelMode == 1 || channelMode == 2) ? procL : dryL;
+        const double detTargetR = (channelMode == 1 || channelMode == 2) ? procL : dryR;
+        const double detL = scLp2L_.process(scLp1L_.process(scHp2L_.process(scHp1L_.process(detTargetL))));
+        const double detR = (channelMode == 1 || channelMode == 2)
+            ? detL
+            : scLp2R_.process(scLp1R_.process(scHp2R_.process(scHp1R_.process(detTargetR))));
 
         if (audition) {
             const float al = clampf(static_cast<float>(detL * smoothOutG_), -1.2f, 1.2f);
@@ -140,22 +173,43 @@ float ProDsDsp::processBlock(float* l, float* r, int count,
             l[i] = al; r[i] = ar;
             const float op = std::max(std::fabs(al), std::fabs(ar));
             if (op > outPk) outPk = op;
+            prevDetL_ = detL; prevDetR_ = detR;
             continue;
         }
 
-        const double aL = std::fabs(detL) * ovsBoost;
-        const double aR = std::fabs(detR) * ovsBoost;
+        // Real 2x / 4x oversampled inter-sample peak detection for crisp 8-16 kHz transients
+        double aL = std::fabs(detL);
+        double aR = std::fabs(detR);
+        if (osSteps >= 2) {
+            for (int os = 1; os < osSteps; ++os) {
+                const double t = static_cast<double>(os) / osSteps;
+                const double iL = std::fabs(prevDetL_ + (detL - prevDetL_) * t);
+                const double iR = std::fabs(prevDetR_ + (detR - prevDetR_) * t);
+                if (iL > aL) aL = iL;
+                if (iR > aR) aR = iR;
+            }
+        }
+        prevDetL_ = detL; prevDetR_ = detR;
+
         envL_ = flushDenorm(aL > envL_ ? att * envL_ + (1.0 - att) * aL : rel * envL_ + (1.0 - rel) * aL);
         envR_ = flushDenorm(aR > envR_ ? att * envR_ + (1.0 - att) * aR : rel * envR_ + (1.0 - rel) * aR);
 
-        double biasL = 1.0, biasR = 1.0;
+        // Single Vocal mode: compare sibilant energy against <2.8 kHz vowel body
+        // Loud vowels ("A/E/I") stay untouched while even soft sharp "S/SH/CH" get caught!
+        double effL = envL_, effR = envR_;
         if (singleVocal) {
-            rmsL_ = flushDenorm(rmsC * rmsL_ + (1.0 - rmsC) * (procL * procL));
-            rmsR_ = flushDenorm(rmsC * rmsR_ + (1.0 - rmsC) * (procR * procR));
-            biasL = clampd(envL_ / (std::sqrt(rmsL_ + 1e-12) + 0.015), 0.65, 1.65);
-            biasR = clampd(envR_ / (std::sqrt(rmsR_ + 1e-12) + 0.015), 0.65, 1.65);
+            const double bL = std::fabs(bodyLpL_.process(detTargetL));
+            const double bR = (channelMode == 1 || channelMode == 2) ? bL : std::fabs(bodyLpR_.process(detTargetR));
+            bodyEnvL_ = flushDenorm(bL > bodyEnvL_ ? bodyAtt * bodyEnvL_ + (1.0 - bodyAtt) * bL : bodyRel * bodyEnvL_ + (1.0 - bodyRel) * bL);
+            bodyEnvR_ = flushDenorm(bR > bodyEnvR_ ? bodyAtt * bodyEnvR_ + (1.0 - bodyAtt) * bR : bodyRel * bodyEnvR_ + (1.0 - bodyRel) * bR);
+            const double ratioL = envL_ / (bodyEnvL_ + 0.008);
+            const double ratioR = envR_ / (bodyEnvR_ + 0.008);
+            const double gateL = clampd((ratioL - 0.14) / 0.40, 0.25, 1.85);
+            const double gateR = clampd((ratioR - 0.14) / 0.40, 0.25, 1.85);
+            effL = envL_ * gateL;
+            effR = envR_ * gateR;
         }
-        const double effL = envL_ * biasL, effR = envR_ * biasR;
+
         const double mx = std::max(effL, effR);
         const double dL = effL * (1.0 - safeLink) + mx * safeLink;
         const double dR = effR * (1.0 - safeLink) + mx * safeLink;
@@ -165,15 +219,41 @@ float ProDsDsp::processBlock(float* l, float* r, int count,
         smoothGrR_ = grSm * smoothGrR_ + (1.0 - grSm) * rGR;
         worstGr = std::min(worstGr, std::min(smoothGrL_, smoothGrR_));
 
+        // Update zero-ringing dynamic Split-Band peaking filters every 8 samples (honors BOTH HP and LP!)
+        if (splitBand && ((i & 7) == 0)) {
+            const double gDbL = clampd(linToDbD(std::max(smoothGrL_, 1e-3)), -24.0, 0.0);
+            const double gDbR = clampd(linToDbD(std::max(smoothGrR_, 1e-3)), -24.0, 0.0);
+            if (std::fabs(gDbL - lastSplitGrL_) > 0.08) {
+                splitBellL_.setPeaking(splitFc, gDbL, splitQ, sr_);
+                lastSplitGrL_ = gDbL;
+            }
+            if (std::fabs(gDbR - lastSplitGrR_) > 0.08) {
+                splitBellR_.setPeaking(splitFc, gDbR, splitQ, sr_);
+                lastSplitGrR_ = gDbR;
+            }
+        }
+
         double wetL, wetR;
-        if (splitBand) {
-            double hL = splitHpL_.process(delL), hR = splitHpR_.process(delR);
-            wetL = ((delL - hL) + hL * smoothGrL_) * smoothOutG_;
-            wetR = ((delR - hR) + hR * smoothGrR_) * smoothOutG_;
+        if (channelMode == 1) { // TRUE MID de-essing (Side stays untouched!)
+            const double dM = 0.5 * (delL + delR);
+            const double dS = 0.5 * (delL - delR);
+            const double procM = splitBand ? splitBellL_.process(dM) : (dM * smoothGrL_);
+            wetL = (procM + dS) * smoothOutG_;
+            wetR = (procM - dS) * smoothOutG_;
+        } else if (channelMode == 2) { // TRUE SIDE de-essing (Mid stays untouched!)
+            const double dM = 0.5 * (delL + delR);
+            const double dS = 0.5 * (delL - delR);
+            const double procS = splitBand ? splitBellL_.process(dS) : (dS * smoothGrL_);
+            wetL = (dM + procS) * smoothOutG_;
+            wetR = (dM - procS) * smoothOutG_;
+        } else if (splitBand) { // TRUE Stereo band-limited Split-Band (12-20 kHz air stays shiny!)
+            wetL = splitBellL_.process(delL) * smoothOutG_;
+            wetR = splitBellR_.process(delR) * smoothOutG_;
         } else {
             wetL = delL * smoothGrL_ * smoothOutG_;
             wetR = delR * smoothGrR_ * smoothOutG_;
         }
+
         const double outL = rawL * (1.0 - smoothBypass_) + wetL * smoothBypass_;
         const double outR = rawR * (1.0 - smoothBypass_) + wetR * smoothBypass_;
         const float fL = std::isfinite(outL) ? clampf(static_cast<float>(outL), -1.2f, 1.2f) : 0.0f;
@@ -197,53 +277,111 @@ float ProDsDsp::processBlock(float* l, float* r, int count,
 }
 
 // ============================================================
-// 2. KOBIR CLARITY AI (256-pt sqrt-Hann COLA STFT)
+// 2. KOBIR CLARITY AI ⭐ — Real Xiph.Org RNNoise Neural Voice-Over Separator
 // ============================================================
+namespace {
+std::mutex gRnnoiseInitMutex;
+constexpr float kRnnScale = 32767.0f;
+constexpr float kRnnInvScale = 1.0f / 32767.0f;
+} // namespace
+
 ClarityAiDsp::ClarityAiDsp(double sr) {
+    initFftTables();
+    setSampleRate(sr);
+    reset();
+}
+
+ClarityAiDsp::~ClarityAiDsp() {
+    std::lock_guard<std::mutex> lock(gRnnoiseInitMutex);
+    if (rnnL_) { rnnoise_destroy(rnnL_); rnnL_ = nullptr; }
+    if (rnnR_) { rnnoise_destroy(rnnR_); rnnR_ = nullptr; }
+}
+
+void ClarityAiDsp::initFftTables() noexcept {
     for (int i = 0; i < kFft; ++i) {
-        win_[i] = std::sin(static_cast<float>(kPi) * (i + 0.5f) / static_cast<float>(kFft));
+        fftWin_[i] = 0.5f * (1.0f - std::cos(static_cast<float>(2.0 * kPi * i) / (kFft - 1)));
     }
     for (int i = 0; i < kFft / 2; ++i) {
         const double ang = -2.0 * kPi * i / kFft;
         twCos_[i] = static_cast<float>(std::cos(ang));
         twSin_[i] = static_cast<float>(std::sin(ang));
     }
-    setSampleRate(sr);
-    reset();
+    // Logarithmic perceptual voice frequency bands (60 Hz .. 16 kHz @ 48 kHz)
+    constexpr double minHz = 60.0;
+    constexpr double maxHz = 16000.0;
+    for (int b = 0; b < kSpecBins; ++b) {
+        const double t0 = static_cast<double>(b) / kSpecBins;
+        const double t1 = static_cast<double>(b + 1) / kSpecBins;
+        const double f0 = minHz * std::pow(maxHz / minHz, t0);
+        const double f1 = minHz * std::pow(maxHz / minHz, t1);
+        int lo = static_cast<int>(std::floor(f0 * kFft / 48000.0));
+        int hi = static_cast<int>(std::ceil(f1 * kFft / 48000.0));
+        lo = std::max(1, std::min(lo, kBins - 1));
+        hi = std::max(lo, std::min(hi, kBins - 1));
+        specLo_[b] = lo;
+        specHi_[b] = hi;
+    }
 }
 
 void ClarityAiDsp::setSampleRate(double sr) noexcept {
-    sr_ = clampd(sr, 22050.0, 192000.0);
-    for (int k = 0; k < kBins; ++k) {
-        const float hz = static_cast<float>(k * sr_ / kFft);
-        // Vocal formant spectral priors matching Broad / Deep / ECO profiles
-        const float broad = (hz < 70.0f) ? 0.35f : (hz < 4200.0f ? 1.0f : (hz < 9000.0f ? 0.85f : 0.55f));
-        const float deep  = (hz < 90.0f) ? 0.25f : (hz < 3800.0f ? 1.05f : (hz < 7800.0f ? 0.72f : 0.42f));
-        const float eco   = (hz < 80.0f) ? 0.45f : (hz < 4800.0f ? 0.98f : 0.68f);
-        wBroad_[k] = broad;
-        wDeep_[k] = deep;
-        wEco_[k] = eco;
-    }
+    const double clamped = clampd(sr, 22050.0, 192000.0);
+    sr_ = clamped;
+    needResample_ = std::fabs(sr_ - 48000.0) > 1.0;
+    rsRatio_ = 48000.0 / sr_;
+    rsDryDelay_ = static_cast<int>(clampd(std::round(2.0 * kFrame * sr_ / 48000.0), 32.0, kDryMax - 16.0));
+    // 1-pole LP at ~9.5 kHz @ 48 kHz (HP air = x - lp)
+    const double wc = 2.0 * kPi * 9500.0 / 48000.0;
+    airAlpha_ = static_cast<float>(clampd(std::exp(-wc), 0.1, 0.9));
 }
 
 void ClarityAiDsp::reset() noexcept {
-    std::memset(&chL_, 0, sizeof(chL_));
-    std::memset(&chR_, 0, sizeof(chR_));
-    std::memset(dryDelayL_, 0, sizeof(dryDelayL_));
-    std::memset(dryDelayR_, 0, sizeof(dryDelayR_));
-    for (int k = 0; k < kBins; ++k) {
-        chL_.noiseFloor[k] = chR_.noiseFloor[k] = 0.05f;
-        chL_.prevGain[k] = chR_.prevGain[k] = 1.0f;
+    {
+        std::lock_guard<std::mutex> lock(gRnnoiseInitMutex);
+        if (rnnL_) { rnnoise_destroy(rnnL_); rnnL_ = nullptr; }
+        if (rnnR_) { rnnoise_destroy(rnnR_); rnnR_ = nullptr; }
+        rnnL_ = rnnoise_create(nullptr);
+        rnnR_ = rnnoise_create(nullptr);
     }
-    dryDelayIdx_ = 0;
-    bootstrapHops_ = 0;
-    hopPos_ = 0;
+    std::memset(inBufL_, 0, sizeof(inBufL_));
+    std::memset(inBufR_, 0, sizeof(inBufR_));
+    std::memset(outBufL_, 0, sizeof(outBufL_));
+    std::memset(outBufR_, 0, sizeof(outBufR_));
+    std::memset(dryNextL_, 0, sizeof(dryNextL_));
+    std::memset(dryNextR_, 0, sizeof(dryNextR_));
+    std::memset(dryPrevL_, 0, sizeof(dryPrevL_));
+    std::memset(dryPrevR_, 0, sizeof(dryPrevR_));
+    std::memset(dryOutL_, 0, sizeof(dryOutL_));
+    std::memset(dryOutR_, 0, sizeof(dryOutR_));
+    std::memset(sideBuf_, 0, sizeof(sideBuf_));
+    std::memset(rsOutRingL_, 0, sizeof(rsOutRingL_));
+    std::memset(rsOutRingR_, 0, sizeof(rsOutRingR_));
+    std::memset(rsDryRingL_, 0, sizeof(rsDryRingL_));
+    std::memset(rsDryRingR_, 0, sizeof(rsDryRingR_));
+    std::memset(specClean_, 0, sizeof(specClean_));
+    std::memset(specRemoved_, 0, sizeof(specRemoved_));
+    rsInPhase_ = 0.0;
+    rsOutPhase_ = 0.0;
+    rsPrevInL_ = rsPrevInR_ = 0.0f;
+    rsOutWrite_ = 4;
+    rsOutRead_ = 0;
+    rsDryIdx_ = 0;
+    framePos_ = 0;
+    warmupFrames_ = 0;
+    frameGainRatio_ = 1.0f;
+    lastFrameGainRatio_ = 1.0f;
+    monoLike_ = true;
+    airLpStateL_ = airLpStateR_ = 0.0f;
+    vadProb_ = 0.0f;
+    vadSmooth_ = 0.0f;
+    vadHoldSamples_ = 0;
+    deReverbGain_ = 1.0f;
     smoothBypass_ = 0.0f;
-    vadActive_ = false;
     aiActivity_ = 0.0f;
+    lastFrameGrDb_ = 0.0f;
+    lastInRms_ = lastOutRms_ = 0.0f;
 }
 
-void ClarityAiDsp::fftInPlace(float* re, float* im, bool inverse) const noexcept {
+void ClarityAiDsp::fftInPlace(float* re, float* im) const noexcept {
     int j = 0;
     for (int i = 0; i < kFft; ++i) {
         if (i < j) { std::swap(re[i], re[j]); std::swap(im[i], im[j]); }
@@ -251,7 +389,6 @@ void ClarityAiDsp::fftInPlace(float* re, float* im, bool inverse) const noexcept
         while (m >= 1 && j >= m) { j -= m; m >>= 1; }
         j += m;
     }
-    const float sign = inverse ? -1.0f : 1.0f;
     for (int size = 2; size <= kFft; size <<= 1) {
         const int half = size >> 1;
         const int step = kFft / size;
@@ -259,7 +396,7 @@ void ClarityAiDsp::fftInPlace(float* re, float* im, bool inverse) const noexcept
             for (int k = 0; k < half; ++k) {
                 const int tw = k * step;
                 const float wr = twCos_[tw];
-                const float wi = twSin_[tw] * sign;
+                const float wi = twSin_[tw];
                 const int i1 = i + k;
                 const int i2 = i1 + half;
                 const float tr = wr * re[i2] - wi * im[i2];
@@ -271,75 +408,169 @@ void ClarityAiDsp::fftInPlace(float* re, float* im, bool inverse) const noexcept
             }
         }
     }
-    if (inverse) {
-        constexpr float invN = 1.0f / static_cast<float>(kFft);
-        for (int i = 0; i < kFft; ++i) { re[i] *= invN; im[i] *= invN; }
+}
+
+void ClarityAiDsp::updateSpectrum() noexcept {
+    // True 512-pt Hann FFT comparing aligned dry (dryOut) vs neural-cleaned (outBuf)
+    for (int i = 0; i < kFft; ++i) {
+        const int idx = (i < kFrame) ? i : (kFrame - 1);
+        const float w = (i < kFrame) ? fftWin_[i] : 0.0f;
+        fftRe_[i] = 0.5f * (dryOutL_[idx] + dryOutR_[idx]) * w;
+        fftIm_[i] = 0.0f;
+    }
+    fftInPlace(fftRe_, fftIm_);
+    for (int k = 0; k < kBins; ++k) {
+        magDry_[k] = std::sqrt(fftRe_[k] * fftRe_[k] + fftIm_[k] * fftIm_[k]);
+    }
+    for (int i = 0; i < kFft; ++i) {
+        const int idx = (i < kFrame) ? i : (kFrame - 1);
+        const float w = (i < kFrame) ? fftWin_[i] : 0.0f;
+        fftRe_[i] = 0.5f * (outBufL_[idx] + outBufR_[idx]) * w;
+        fftIm_[i] = 0.0f;
+    }
+    fftInPlace(fftRe_, fftIm_);
+    for (int k = 0; k < kBins; ++k) {
+        magWet_[k] = std::sqrt(fftRe_[k] * fftRe_[k] + fftIm_[k] * fftIm_[k]);
+    }
+
+    constexpr float normScale = 1.0f / (kFrame * 0.18f);
+    for (int b = 0; b < kSpecBins; ++b) {
+        float dMax = 0.0f, wMax = 0.0f;
+        for (int k = specLo_[b]; k <= specHi_[b]; ++k) {
+            if (magDry_[k] > dMax) dMax = magDry_[k];
+            if (magWet_[k] > wMax) wMax = magWet_[k];
+        }
+        const float rMax = std::max(0.0f, dMax - wMax);
+        // Log-like perceptual visual scaling so soft voice details remain clearly visible
+        const float clV = clampf(std::log1p(wMax * normScale * 4.5f) / std::log1p(4.5f), 0.0f, 1.0f);
+        const float rmV = clampf(std::log1p(rMax * normScale * 5.0f) / std::log1p(5.0f), 0.0f, 1.0f);
+        specClean_[b] = specClean_[b] * 0.52f + clV * 0.48f;
+        specRemoved_[b] = specRemoved_[b] * 0.52f + rmV * 0.48f;
     }
 }
 
-void ClarityAiDsp::analyzeAndMask(Ch& ch, float amount, int model, const float* sharedMask) noexcept {
-    for (int i = 0; i < kFft; ++i) {
-        ch.re[i] = ch.inRing[i] * win_[i];
-        ch.im[i] = 0.0f;
+void ClarityAiDsp::getSpectrum(float* outClean, float* outRemoved, int count) const noexcept {
+    const int n = std::min(count, kSpecBins);
+    if (outClean) {
+        for (int i = 0; i < n; ++i) outClean[i] = specClean_[i];
     }
-    fftInPlace(ch.re, ch.im, false);
+    if (outRemoved) {
+        for (int i = 0; i < n; ++i) outRemoved[i] = specRemoved_[i];
+    }
+}
 
-    const float* weights = (model == 1) ? wDeep_ : (model == 2 ? wEco_ : wBroad_);
-    const float noiseAggr = (model == 1) ? (2.2f + amount * 2.2f) : (model == 2 ? (1.4f + amount * 1.4f) : (1.7f + amount * 1.8f));
-    const float floorGain = (model == 1) ? 0.02f : (model == 2 ? 0.10f : 0.05f);
-    const float smoothAlpha = (model == 1) ? 0.68f : 0.62f;
+void ClarityAiDsp::processRnnFrame(bool doubleMode) noexcept {
+    // Advance exact 2-frame latency-aligned dry pipeline
+    std::memcpy(dryOutL_, dryPrevL_, sizeof(dryOutL_));
+    std::memcpy(dryOutR_, dryPrevR_, sizeof(dryOutR_));
+    std::memcpy(dryPrevL_, dryNextL_, sizeof(dryPrevL_));
+    std::memcpy(dryPrevR_, dryNextR_, sizeof(dryPrevR_));
 
-    float totalE = 1e-6f, speechE = 0.0f, avgSupp = 0.0f;
-    const bool isBoot = bootstrapHops_ < 6;
+    if (!rnnL_ || !rnnR_) {
+        std::memcpy(outBufL_, dryOutL_, sizeof(outBufL_));
+        std::memcpy(outBufR_, dryOutR_, sizeof(outBufR_));
+        return;
+    }
 
-    for (int k = 0; k < kBins; ++k) {
-        const float mag = std::sqrt(ch.re[k] * ch.re[k] + ch.im[k] * ch.im[k]);
-        ch.mag[k] = mag;
-        totalE += mag;
+    if (doubleMode) {
+        // Dual independent neural engines for stereo interviews / wide recordings
+        for (int i = 0; i < kFrame; ++i) rnnIn_[i] = clampf(inBufL_[i], -1.0f, 1.0f) * kRnnScale;
+        const float vadL = rnnoise_process_frame(rnnL_, rnnOut_, rnnIn_);
+        for (int i = 0; i < kFrame; ++i) outBufL_[i] = rnnOut_[i] * kRnnInvScale;
 
-        float nf = ch.noiseFloor[k];
-        if (isBoot && mag > 1e-4f) {
-            // Fast initial noise floor lock within ~16ms so Clarity AI responds immediately
-            nf = nf * 0.55f + std::min(mag * 0.55f, 8.0f) * 0.45f;
-        } else if (mag < nf) {
-            nf = nf * 0.65f + mag * 0.35f;
-        } else if (mag < nf * 2.6f) {
-            nf = nf * 0.980f + mag * 0.020f;
-        } else {
-            nf = nf * 0.9985f + mag * 0.0015f;
+        for (int i = 0; i < kFrame; ++i) rnnIn_[i] = clampf(inBufR_[i], -1.0f, 1.0f) * kRnnScale;
+        const float vadR = rnnoise_process_frame(rnnR_, rnnOut_, rnnIn_);
+        for (int i = 0; i < kFrame; ++i) outBufR_[i] = rnnOut_[i] * kRnnInvScale;
+
+        vadProb_ = std::max(vadL, vadR);
+    } else {
+        // Linked SINGLE mode (ideal for Voice-Over!): run neural model on Mid = (L+R)*0.5
+        double midE = 0.0, sideE = 0.0;
+        for (int i = 0; i < kFrame; ++i) {
+            const float mid = 0.5f * (inBufL_[i] + inBufR_[i]);
+            const float sd = 0.5f * (inBufL_[i] - inBufR_[i]);
+            rnnIn_[i] = clampf(mid, -1.0f, 1.0f) * kRnnScale;
+            midE += static_cast<double>(mid * mid);
+            sideE += static_cast<double>(sd * sd);
         }
-        ch.noiseFloor[k] = clampf(nf, 0.001f, 64.0f);
+        vadProb_ = rnnoise_process_frame(rnnL_, rnnOut_, rnnIn_);
 
-        float g;
-        if (sharedMask) {
-            g = sharedMask[k];
-        } else {
-            const float snr = clampf(mag / (ch.noiseFloor[k] * noiseAggr + 1e-4f), 0.0f, 16.0f);
-            const float x = (snr * weights[k] - 1.25f) * 2.6f + ch.hidden[k] * 0.60f - 0.10f;
-            const float h = 1.0f / (1.0f + std::exp(-clampf(x, -16.0f, 16.0f)));
-            ch.hidden[k] = h;
-            const float target = clampf(floorGain + (1.0f - floorGain) * h, floorGain, 1.0f);
-            const float blended = 1.0f - amount * (1.0f - target);
-            g = clampf(ch.prevGain[k] * smoothAlpha + blended * (1.0f - smoothAlpha), floorGain, 1.0f);
-            ch.prevGain[k] = g;
+        double dryMidE = 0.0, wetMidE = 0.0;
+        for (int i = 0; i < kFrame; ++i) {
+            const float dm = 0.5f * (dryOutL_[i] + dryOutR_[i]);
+            const float ds = 0.5f * (dryOutL_[i] - dryOutR_[i]);
+            const float wm = rnnOut_[i] * kRnnInvScale;
+            sideBuf_[i] = ds;
+            outBufL_[i] = wm;
+            dryMidE += static_cast<double>(dm * dm);
+            wetMidE += static_cast<double>(wm * wm);
         }
-        if (k >= 2 && k <= 48) speechE += mag * g;
-        avgSupp += (1.0f - g);
 
-        ch.re[k] *= g;
-        ch.im[k] *= g;
-        ch.outMag[k] = mag * g;
-        if (k >= 1 && k < kFft / 2) {
-            const int mirror = kFft - k;
-            ch.re[mirror] *= g;
-            ch.im[mirror] *= g;
+        monoLike_ = (sideE <= midE * 0.004);
+        lastFrameGainRatio_ = frameGainRatio_;
+        if (dryMidE > 1e-8) {
+            const float ratio = static_cast<float>(std::sqrt(wetMidE / dryMidE));
+            frameGainRatio_ = clampf(ratio, 0.02f, 1.0f);
+        } else {
+            frameGainRatio_ = 1.0f;
+        }
+
+        if (monoLike_) {
+            // Pure mono voice-over: direct RNNoise output keeps full pitch-filter restoration!
+            std::memcpy(outBufR_, outBufL_, sizeof(outBufR_));
+        } else {
+            // True stereo input: linearly ramp broadband neural gain mask onto Side channel
+            for (int i = 0; i < kFrame; ++i) {
+                const float t = static_cast<float>(i) / kFrame;
+                const float g = lastFrameGainRatio_ + (frameGainRatio_ - lastFrameGainRatio_) * t;
+                const float wm = outBufL_[i];
+                const float ws = sideBuf_[i] * g;
+                outBufL_[i] = wm + ws;
+                outBufR_[i] = wm - ws;
+            }
         }
     }
-    vadActive_ = (speechE / totalE) > 0.35f && totalE > 0.25f;
-    aiActivity_ = clampf(avgSupp / static_cast<float>(kBins), 0.0f, 1.0f);
 
-    fftInPlace(ch.re, ch.im, true);
-    for (int i = 0; i < kFft; ++i) ch.outRing[i] += ch.re[i] * win_[i];
+    // Track real frame RMS reduction & neural activity
+    double inSum = 0.0, outSum = 0.0;
+    for (int i = 0; i < kFrame; ++i) {
+        const float d = 0.5f * (dryOutL_[i] + dryOutR_[i]);
+        const float w = 0.5f * (outBufL_[i] + outBufR_[i]);
+        inSum += static_cast<double>(d * d);
+        outSum += static_cast<double>(w * w);
+    }
+    lastInRms_ = static_cast<float>(std::sqrt(inSum / kFrame));
+    lastOutRms_ = static_cast<float>(std::sqrt(outSum / kFrame));
+    if (lastInRms_ > 1e-4f) {
+        const float remRatio = clampf(1.0f - lastOutRms_ / lastInRms_, 0.0f, 1.0f);
+        aiActivity_ = aiActivity_ * 0.65f + remRatio * 0.35f;
+        const float gr = clampf(20.0f * std::log10(lastInRms_ / std::max(lastOutRms_, 1e-5f)), 0.0f, 24.0f);
+        lastFrameGrDb_ = lastFrameGrDb_ * 0.65f + gr * 0.35f;
+    } else {
+        aiActivity_ *= 0.85f;
+        lastFrameGrDb_ *= 0.85f;
+    }
+
+    if (warmupFrames_ < 8) warmupFrames_++;
+    updateSpectrum();
+}
+
+void ClarityAiDsp::processSample48k(float rawL, float rawR, float& wetL, float& wetR,
+                                    float& alignedDryL, float& alignedDryR, bool doubleMode) noexcept {
+    alignedDryL = dryOutL_[framePos_];
+    alignedDryR = dryOutR_[framePos_];
+    wetL = outBufL_[framePos_];
+    wetR = outBufR_[framePos_];
+
+    inBufL_[framePos_] = rawL;
+    inBufR_[framePos_] = rawR;
+    dryNextL_[framePos_] = rawL;
+    dryNextR_[framePos_] = rawR;
+
+    if (++framePos_ >= kFrame) {
+        processRnnFrame(doubleMode);
+        framePos_ = 0;
+    }
 }
 
 float ClarityAiDsp::processBlock(float* l, float* r, int count, float amount, int model,
@@ -349,11 +580,29 @@ float ClarityAiDsp::processBlock(float* l, float* r, int count, float amount, in
     if (targetBypass == 0.0f && smoothBypass_ < 0.001f) {
         smoothBypass_ = 0.0f;
         aiActivity_ = 0.0f;
+        lastFrameGrDb_ = 0.0f;
         if (outTel) { outTel[0] = -60.0f; outTel[1] = -60.0f; outTel[2] = -60.0f; outTel[3] = 0.0f; outTel[4] = 0.0f; }
         return 0.0f;
     }
+
     const float targetAmt = clampf(amount, 0.0f, 1.0f);
     const float safeW = clampf(width, 0.0f, 1.0f);
+
+    // 3 genuinely distinct voice-over profiles:
+    //   0 = Broad Voice : natural neural clean + slight high-air preserve + gentle -3 dB echo tail duck
+    //   1 = Deep Clean  : full-strength neural + strong -12 dB VAD-gated room De-Reverb
+    //   2 = Eco Voice   : light transparent studio hiss/AC polish + rich condenser air preserve
+    const float modeAmtScale = (model == 1) ? 1.00f : (model == 2 ? 0.62f : 0.90f);
+    const float airKeepMax = (model == 1) ? 0.05f : (model == 2 ? 0.38f : 0.20f);
+    const float deReverbFloor = (model == 1) ? 0.25f : (model == 2 ? 1.00f : 0.71f); // -12 / 0 / -3 dB
+    const int holdMaxSamples = static_cast<int>(sr_ * 0.065); // 65 ms hangover protects soft word endings
+
+    const float bypassCoeff = static_cast<float>(1.0 - std::exp(-1.0 / (0.008 * sr_)));
+    const float amtCoeff = static_cast<float>(1.0 - std::exp(-1.0 / (0.015 * sr_)));
+    const float drAtkCoeff = static_cast<float>(1.0 - std::exp(-1.0 / (0.006 * sr_)));
+    const float drRelCoeff = static_cast<float>(1.0 - std::exp(-1.0 / (0.085 * sr_)));
+    const float vadCoeff = static_cast<float>(1.0 - std::exp(-1.0 / (0.025 * sr_)));
+
     float inPk = 0.0f, outPk = 0.0f, remPk = 0.0f;
 
     for (int i = 0; i < count; ++i) {
@@ -362,36 +611,85 @@ float ClarityAiDsp::processBlock(float* l, float* r, int count, float amount, in
         const float ip = std::max(std::fabs(rawL), std::fabs(rawR));
         if (ip > inPk) inPk = ip;
 
-        // Read latency-aligned dry sample (exact 256-sample STFT delay) BEFORE overwriting
-        const float alignedDryL = dryDelayL_[dryDelayIdx_];
-        const float alignedDryR = dryDelayR_[dryDelayIdx_];
-        dryDelayL_[dryDelayIdx_] = rawL;
-        dryDelayR_[dryDelayIdx_] = rawR;
-        if (++dryDelayIdx_ >= kFft) dryDelayIdx_ = 0;
+        smoothAmt_ += (targetAmt - smoothAmt_) * amtCoeff;
+        smoothBypass_ += (targetBypass - smoothBypass_) * bypassCoeff;
 
-        // Feed incoming sample into upper hop of analysis ring; read completed COLA wet sample
-        chL_.inRing[kHop + hopPos_] = rawL;
-        chR_.inRing[kHop + hopPos_] = rawR;
-        float wetL = chL_.outRing[hopPos_];
-        float wetR = chR_.outRing[hopPos_];
+        float alignedDryL = rawL, alignedDryR = rawR;
+        float rnL = 0.0f, rnR = 0.0f;
 
-        smoothAmt_ += (targetAmt - smoothAmt_) * 0.004f;
-        smoothBypass_ += (targetBypass - smoothBypass_) * 0.006f;
+        if (!needResample_) {
+            processSample48k(rawL, rawR, rnL, rnR, alignedDryL, alignedDryR, doubleMode);
+        } else {
+            // Exact delay-matched dry ring for arbitrary sample rates (e.g., 44.1 / 96 kHz)
+            int readDry = rsDryIdx_ - rsDryDelay_;
+            if (readDry < 0) readDry += kDryMax;
+            alignedDryL = rsDryRingL_[readDry];
+            alignedDryR = rsDryRingR_[readDry];
+            rsDryRingL_[rsDryIdx_] = rawL;
+            rsDryRingR_[rsDryIdx_] = rawR;
+            if (++rsDryIdx_ >= kDryMax) rsDryIdx_ = 0;
 
-        if (++hopPos_ >= kHop) {
-            // Shift output ring FIRST so analyzeAndMask finishes summing the two halves EXACTLY (COLA == 1.0!)
-            std::memmove(chL_.outRing, chL_.outRing + kHop, kHop * sizeof(float));
-            std::memmove(chR_.outRing, chR_.outRing + kHop, kHop * sizeof(float));
-            std::memset(chL_.outRing + kHop, 0, kHop * sizeof(float));
-            std::memset(chR_.outRing + kHop, 0, kHop * sizeof(float));
-            analyzeAndMask(chL_, smoothAmt_, model, nullptr);
-            analyzeAndMask(chR_, smoothAmt_, model, doubleMode ? nullptr : chL_.prevGain);
-            if (bootstrapHops_ < 16) bootstrapHops_++;
-            std::memmove(chL_.inRing, chL_.inRing + kHop, kHop * sizeof(float));
-            std::memmove(chR_.inRing, chR_.inRing + kHop, kHop * sizeof(float));
-            hopPos_ = 0;
+            // Upsample/resample incoming sample interval to 48 kHz RNNoise rate
+            const double inStep = 1.0 / rsRatio_;
+            while (rsInPhase_ < 1.0) {
+                const float t = static_cast<float>(rsInPhase_);
+                const float sL = rsPrevInL_ + (rawL - rsPrevInL_) * t;
+                const float sR = rsPrevInR_ + (rawR - rsPrevInR_) * t;
+                float wL = 0.0f, wR = 0.0f, dummyDL = 0.0f, dummyDR = 0.0f;
+                processSample48k(sL, sR, wL, wR, dummyDL, dummyDR, doubleMode);
+                rsOutRingL_[rsOutWrite_] = wL;
+                rsOutRingR_[rsOutWrite_] = wR;
+                rsOutWrite_ = (rsOutWrite_ + 1) & (kRsRing - 1);
+                rsInPhase_ += inStep;
+            }
+            rsInPhase_ -= 1.0;
+            rsPrevInL_ = rawL;
+            rsPrevInR_ = rawR;
+
+            // Interpolate 48 kHz RNNoise output back to session sample rate
+            const int avail = (rsOutWrite_ - rsOutRead_) & (kRsRing - 1);
+            if (avail >= 2) {
+                const int i0 = rsOutRead_;
+                const int i1 = (rsOutRead_ + 1) & (kRsRing - 1);
+                const float frac = static_cast<float>(rsOutPhase_);
+                rnL = rsOutRingL_[i0] + (rsOutRingL_[i1] - rsOutRingL_[i0]) * frac;
+                rnR = rsOutRingR_[i0] + (rsOutRingR_[i1] - rsOutRingR_[i0]) * frac;
+                rsOutPhase_ += rsRatio_;
+                const int adv = std::min(static_cast<int>(rsOutPhase_), avail - 1);
+                rsOutRead_ = (rsOutRead_ + adv) & (kRsRing - 1);
+                rsOutPhase_ -= adv;
+            }
         }
 
+        // Smooth neural VAD + 65ms hangover for adaptive room De-Reverb & air preserve
+        vadSmooth_ += (vadProb_ - vadSmooth_) * vadCoeff;
+        if (vadProb_ > 0.48f) {
+            vadHoldSamples_ = holdMaxSamples;
+        } else if (vadHoldSamples_ > 0) {
+            vadHoldSamples_--;
+        }
+
+        const float effAmt = clampf(smoothAmt_ * modeAmtScale, 0.0f, 1.0f);
+        const float targetDr = (vadHoldSamples_ > 0 || vadSmooth_ > 0.42f)
+            ? 1.0f
+            : (1.0f - effAmt * (1.0f - deReverbFloor));
+        deReverbGain_ += (targetDr - deReverbGain_) * ((targetDr > deReverbGain_) ? drAtkCoeff : drRelCoeff);
+
+        // Apply VAD-gated high-end air preservation (>9.5 kHz, ONLY while voice is present!)
+        airLpStateL_ = airLpStateL_ * airAlpha_ + alignedDryL * (1.0f - airAlpha_);
+        airLpStateR_ = airLpStateR_ * airAlpha_ + alignedDryR * (1.0f - airAlpha_);
+        const float dryAirL = alignedDryL - airLpStateL_;
+        const float dryAirR = alignedDryR - airLpStateR_;
+        const float airBlend = airKeepMax * clampf((vadSmooth_ - 0.15f) / 0.55f, 0.0f, 1.0f);
+
+        float cleanL = rnL * deReverbGain_ + dryAirL * airBlend;
+        float cleanR = rnR * deReverbGain_ + dryAirR * airBlend;
+
+        // Blend neural-cleaned output with EXACT latency-aligned dry by Amount
+        float wetL = alignedDryL * (1.0f - effAmt) + cleanL * effAmt;
+        float wetR = alignedDryR * (1.0f - effAmt) + cleanR * effAmt;
+
+        // Stereo width control
         const float mid = (wetL + wetR) * 0.5f;
         const float side = (wetL - wetR) * 0.5f * safeW;
         wetL = mid + side;
@@ -403,7 +701,6 @@ float ClarityAiDsp::processBlock(float* l, float* r, int count, float amount, in
         const float bm = auditionOrig ? 0.0f : smoothBypass_;
         float oL = alignedDryL * (1.0f - bm) + wetL * bm;
         float oR = alignedDryR * (1.0f - bm) + wetR * bm;
-        // Transparent soft-clip guard prevents digital overs during heavy transients
         if (std::fabs(oL) > 0.90f) oL = static_cast<float>(fastTanh(oL * 1.05) / 1.05);
         if (std::fabs(oR) > 0.90f) oR = static_cast<float>(fastTanh(oR * 1.05) / 1.05);
         const float sL = std::isfinite(oL) ? clampf(oL, -0.99f, 0.99f) : 0.0f;
@@ -417,177 +714,99 @@ float ClarityAiDsp::processBlock(float* l, float* r, int count, float amount, in
         outTel[0] = clampf(linToDbF(inPk), -60.0f, 6.0f);
         outTel[1] = clampf(linToDbF(outPk), -60.0f, 6.0f);
         outTel[2] = clampf(linToDbF(remPk), -60.0f, 6.0f);
-        outTel[3] = vadActive_ ? 1.0f : 0.0f;
+        outTel[3] = (vadProb_ > 0.45f) ? 1.0f : 0.0f;
         outTel[4] = aiActivity_;
     }
-    return -smoothAmt_ * aiActivity_ * 12.0f;
+    return -lastFrameGrDb_ * clampf(smoothAmt_ * modeAmtScale, 0.0f, 1.0f);
 }
 
 // ============================================================
-// 3. KOBIR TUBE-CL1B
-// ============================================================
-TubeCl1bDsp::TubeCl1bDsp(double sr) { setSampleRate(sr); }
-void TubeCl1bDsp::setSampleRate(double sr) noexcept {
-    sr_ = clampd(sr, 22050.0, 192000.0);
-    lastScHp_ = -1.0;
-}
-float TubeCl1bDsp::processBlock(float* l, float* r, int count,
-                                float inGainDb, float makeupGainDb, float outGainDb, float ratio,
-                                float threshDb, float attMs, float relSec, int arMode,
-                                float scHpHz, bool scListen, bool midSide, float link, float mix,
-                                float drive, float even, float odd, float analogNoise,
-                                bool satBypass, bool bypass, float* outTel) {
-    const double targetBypass = bypass ? 0.0 : 1.0;
-    if (targetBypass == 0.0 && smoothBypass_ < 0.001) {
-        smoothBypass_ = 0.0; vuCompDb_ = 0.0f;
-        if (outTel) { outTel[0] = vuInDb_; outTel[1] = 0.0f; outTel[2] = vuOutDb_; outTel[3] = 0.0f; }
-        return 0.0f;
-    }
-    const double safeSc = clampd(scHpHz, 20.0, 400.0);
-    if (std::fabs(safeSc - lastScHp_) > 3.0) {
-        scHpL_.setHighPass(safeSc, sr_, 0.7071); scHpR_.copyFrom(scHpL_);
-        lastScHp_ = safeSc;
-    }
-    const double inG = dbToLin(clampd(inGainDb, -24.0, 24.0));
-    const double targetMakeup = dbToLin(clampd(makeupGainDb, 0.0, 30.0) + clampd(outGainDb, -24.0, 24.0));
-    const double safeRatio = clampd(ratio, 2.0, 10.0);
-    const double safeThresh = clampd(threshDb, -40.0, 20.0);
-    const double safeLink = clampd(link, 0.0, 1.0);
-    const double targetMix = clampd(mix, 0.0, 1.0);
-    if (!init_) { smoothMakeup_ = targetMakeup; smoothMix_ = targetMix; smoothBypass_ = targetBypass; init_ = true; }
-
-    const double attS = arMode == 0 ? 0.001 : (arMode == 2 ? clampd(attMs, 0.5, 300.0) * 0.001 : 0.0015);
-    const double relS = arMode == 0 ? 0.050 : clampd(relSec, 0.05, 10.0);
-    const double attC = std::exp(-1.0 / (attS * sr_));
-    const double relF = std::exp(-1.0 / (0.055 * sr_));
-    const double relS_c = std::exp(-1.0 / (relS * sr_));
-    const double smC = std::exp(-1.0 / (0.0022 * sr_));
-    const double slope = 1.0 - 1.0 / safeRatio;
-    constexpr double halfKnee = 3.75, invTwoKnee = 1.0 / 15.0;
-
-    float inPk = 0.0f, outPk = 0.0f;
-    double worstGr = 0.0;
-    const bool doSat = !satBypass && drive > 0.01f;
-    const double drvG = 1.0 + drive * 2.2;
-    const double drvNorm = 1.0 / (1.0 + drive * 0.55);
-    const double oddM = 1.0 + odd * 0.65;
-    const double noiseAmp = analogNoise > 0.005f ? analogNoise * 0.0018 : 0.0;
-
-    for (int i = 0; i < count; ++i) {
-        const double rawL = l[i] * inG, rawR = r[i] * inG;
-        const float ip = static_cast<float>(std::max(std::fabs(rawL), std::fabs(rawR)));
-        if (ip > inPk) inPk = ip;
-
-        const double scL = safeSc > 25.0 ? scHpL_.process(rawL) : rawL;
-        const double scR = safeSc > 25.0 ? scHpR_.process(rawR) : rawR;
-        if (scListen) {
-            l[i] = clampf(static_cast<float>(scL), -1.2f, 1.2f);
-            r[i] = clampf(static_cast<float>(scR), -1.2f, 1.2f);
-            continue;
-        }
-        const double detL = midSide ? std::fabs(0.5 * (scL + scR)) : std::fabs(scL);
-        const double detR = midSide ? std::fabs(0.5 * (scL - scR)) : std::fabs(scR);
-        fastL_ = flushDenorm(detL > fastL_ ? attC * fastL_ + (1.0 - attC) * detL : relF * fastL_ + (1.0 - relF) * detL);
-        slowL_ = flushDenorm(detL > slowL_ ? attC * slowL_ + (1.0 - attC) * detL : relS_c * slowL_ + (1.0 - relS_c) * detL);
-        fastR_ = flushDenorm(detR > fastR_ ? attC * fastR_ + (1.0 - attC) * detR : relF * fastR_ + (1.0 - relF) * detR);
-        slowR_ = flushDenorm(detR > slowR_ ? attC * slowR_ + (1.0 - attC) * detR : relS_c * slowR_ + (1.0 - relS_c) * detR);
-
-        if ((i & 7) == 0) {
-            const double bL = arMode == 1 ? fastL_ * 0.55 + slowL_ * 0.45 : slowL_;
-            const double bR = arMode == 1 ? fastR_ * 0.55 + slowR_ * 0.45 : slowR_;
-            const double mx = std::max(bL, bR);
-            const double eL = bL * (1.0 - safeLink) + mx * safeLink;
-            const double eR = bR * (1.0 - safeLink) + mx * safeLink;
-            const double overL = linToDbD(eL) - safeThresh;
-            const double overR = linToDbD(eR) - safeThresh;
-            const double grL = overL <= -halfKnee ? 0.0 : (overL < halfKnee ? -((overL + halfKnee) * (overL + halfKnee) * invTwoKnee) * slope : -overL * slope);
-            const double grR = overR <= -halfKnee ? 0.0 : (overR < halfKnee ? -((overR + halfKnee) * (overR + halfKnee) * invTwoKnee) * slope : -overR * slope);
-            worstGr = std::min(worstGr, std::min(grL, grR));
-            targetGL_ = dbToLin(grL);
-            targetGR_ = dbToLin(grR);
-        }
-
-        smoothGL_ = smC * smoothGL_ + (1.0 - smC) * targetGL_;
-        smoothGR_ = smC * smoothGR_ + (1.0 - smC) * targetGR_;
-        smoothMakeup_ += (targetMakeup - smoothMakeup_) * 0.003;
-        smoothMix_ += (targetMix - smoothMix_) * 0.003;
-        smoothBypass_ += (targetBypass - smoothBypass_) * 0.005;
-
-        double wetL = rawL * smoothGL_ * smoothMakeup_;
-        double wetR = rawR * smoothGR_ * smoothMakeup_;
-        if (doSat) {
-            double uL = wetL * drvG, uR = wetR * drvG;
-            wetL = clampd(fastTanh((uL + even * 0.24 * uL * uL - even * 0.06) * oddM) * drvNorm, -1.4, 1.4);
-            wetR = clampd(fastTanh((uR + even * 0.24 * uR * uR - even * 0.06) * oddM) * drvNorm, -1.4, 1.4);
-        }
-        if (noiseAmp > 0.0) {
-            rng_ = rng_ * 1103515245u + 12345u;
-            wetL += (((rng_ >> 16) & 0x7FFFu) / 16384.0 - 1.0) * noiseAmp;
-            rng_ = rng_ * 1103515245u + 12345u;
-            wetR += (((rng_ >> 16) & 0x7FFFu) / 16384.0 - 1.0) * noiseAmp;
-        }
-        const double bm = smoothMix_ * smoothBypass_;
-        const double oL = rawL * (1.0 - bm) + wetL * bm;
-        const double oR = rawR * (1.0 - bm) + wetR * bm;
-        const float fL = std::isfinite(oL) ? clampf(static_cast<float>(oL), -1.2f, 1.2f) : 0.0f;
-        const float fR = std::isfinite(oR) ? clampf(static_cast<float>(oR), -1.2f, 1.2f) : 0.0f;
-        l[i] = fL; r[i] = fR;
-        const float op = std::max(std::fabs(fL), std::fabs(fR));
-        if (op > outPk) outPk = op;
-    }
-
-    const float inDb = clampf(linToDbF(inPk), -40.0f, 6.0f);
-    const float outDb = clampf(linToDbF(outPk), -40.0f, 6.0f);
-    vuInDb_ = vuInDb_ * 0.65f + inDb * 0.35f;
-    vuOutDb_ = vuOutDb_ * 0.65f + outDb * 0.35f;
-    vuCompDb_ = vuCompDb_ * 0.62f + clampf(static_cast<float>(worstGr), -20.0f, 0.0f) * 0.38f;
-    if (outTel) {
-        outTel[0] = vuInDb_;
-        outTel[1] = vuCompDb_;
-        outTel[2] = vuOutDb_;
-        outTel[3] = outPk >= 0.96f ? 1.0f : 0.0f;
-    }
-    return std::min(0.0f, static_cast<float>(worstGr));
-}
-
-// ============================================================
-// 4. KOBIR FRESH AIR
+// 4. KOBIR FRESH AIR — PC-Grade Phase-Matched Air & 2x Oversampled Exciter
 // ============================================================
 FreshAirDsp::FreshAirDsp(double sr) { setSampleRate(sr); }
 void FreshAirDsp::setSampleRate(double sr) noexcept {
     sr_ = clampd(sr, 22050.0, 192000.0);
     filtersReady_ = false;
+    lastFlavor_ = -1;
+}
+void FreshAirDsp::updateFlavorFilters(int flavor) noexcept {
+    const int f = std::max(0, std::min(2, flavor));
+    const double nyq = sr_ * 0.46;
+    if (f == 0) {
+        // SILKY (Dolby-A inspired: smooth 2.6 kHz presence + broad 12.5 kHz silky air)
+        mHpL_.setHighPass(1450.0, sr_, 0.62); mHpR_.copyFrom(mHpL_);
+        mPkL_.setPeaking(2600.0, 5.2, 0.68, sr_); mPkR_.copyFrom(mPkL_);
+        hHpL_.setHighPass(6400.0, sr_, 0.62); hHpR_.copyFrom(hHpL_);
+        hShL_.setHighShelf(std::min(12500.0, nyq), 7.2, sr_, 0.65); hShR_.copyFrom(hShL_);
+    } else if (f == 1) {
+        // CRISP (Slate Fresh Air inspired: clear 3.6 kHz sheen + 10.5 kHz open sparkle)
+        mHpL_.setHighPass(1900.0, sr_, 0.68); mHpR_.copyFrom(mHpL_);
+        mPkL_.setPeaking(3600.0, 6.2, 0.78, sr_); mPkR_.copyFrom(mPkL_);
+        hHpL_.setHighPass(7000.0, sr_, 0.68); hHpR_.copyFrom(hHpL_);
+        hShL_.setHighShelf(std::min(10500.0, nyq), 8.0, sr_, 0.72); hShR_.copyFrom(hShL_);
+    } else {
+        // TAPE (Maag / Studer Analog Air: warm 2.2 kHz lift + 14.5 kHz airy top)
+        mHpL_.setHighPass(1250.0, sr_, 0.58); mHpR_.copyFrom(mHpL_);
+        mPkL_.setPeaking(2200.0, 4.8, 0.65, sr_); mPkR_.copyFrom(mPkL_);
+        hHpL_.setHighPass(7600.0, sr_, 0.60); hHpR_.copyFrom(hHpL_);
+        hShL_.setHighShelf(std::min(14500.0, nyq), 8.5, sr_, 0.62); hShR_.copyFrom(hShL_);
+    }
+    sibHp_.setHighPass(5200.0, sr_, 0.7071);
+    sibLp_.setLowPass(std::min(8800.0, nyq), sr_, 0.7071);
+    // Anti-aliasing LPF running at 2*sr for 2x oversampled exciter
+    const double osSr = sr_ * 2.0;
+    osLpL_.setLowPass(sr_ * 0.43, osSr, 0.7071);
+    osLpR_.copyFrom(osLpL_);
+    lastFlavor_ = f;
+    filtersReady_ = true;
 }
 void FreshAirDsp::processBlock(float* l, float* r, int count,
                                float inGainDb, float midAir, float highAir, float trimDb,
                                bool harmOn, float harmAmt, bool midSide, float mix,
+                               int flavor, bool sibilanceGuard, bool autoTrim, int oversampling,
                                bool bypass, float* outTel) {
     const double targetBypass = bypass ? 0.0 : 1.0;
     if (targetBypass == 0.0 && smoothBypass_ < 0.001) {
         smoothBypass_ = 0.0;
-        if (outTel) { outTel[0] = -60.0f; outTel[1] = -60.0f; outTel[2] = peakHoldDb_; outTel[3] = 0.0f; outTel[4] = 0.0f; }
+        if (outTel) {
+            outTel[0] = -60.0f; outTel[1] = -60.0f; outTel[2] = peakHoldDb_;
+            outTel[3] = 0.0f; outTel[4] = 0.0f;
+            outTel[5] = 0.0f; outTel[6] = 0.0f; outTel[7] = 0.0f;
+        }
         return;
     }
-    if (!filtersReady_) {
-        mHpL_.setHighPass(1800.0, sr_, 0.7071); mHpR_.copyFrom(mHpL_);
-        mPkL_.setPeaking(3400.0, 6.0, 0.85, sr_); mPkR_.copyFrom(mPkL_);
-        hHpL_.setHighPass(6800.0, sr_, 0.7071); hHpR_.copyFrom(hHpL_);
-        hShL_.setHighShelf(11500.0, 7.5, sr_, 0.8); hShR_.copyFrom(hShL_);
-        filtersReady_ = true;
+    if (!filtersReady_ || lastFlavor_ != flavor) {
+        updateFlavorFilters(flavor);
     }
     const double inG = dbToLin(clampd(inGainDb, -12.0, 12.0));
     const double targetTrim = dbToLin(clampd(trimDb, -24.0, 12.0));
-    const double targetMid = (clampd(midAir, 0.0, 100.0) / 100.0) * 1.15;
-    const double targetHigh = (clampd(highAir, 0.0, 100.0) / 100.0) * 1.25;
+    const double targetMid = (clampd(midAir, 0.0, 100.0) / 100.0) * 0.92;
+    const double targetHigh = (clampd(highAir, 0.0, 100.0) / 100.0) * 1.05;
     const double targetMix = clampd(mix, 0.0, 1.0);
-    if (!init_) { smoothMid_ = targetMid; smoothHigh_ = targetHigh; smoothTrim_ = targetTrim; smoothMix_ = targetMix; smoothBypass_ = targetBypass; init_ = true; }
+    if (!init_) {
+        smoothMid_ = targetMid; smoothHigh_ = targetHigh;
+        smoothTrim_ = targetTrim; smoothMix_ = targetMix;
+        smoothBypass_ = targetBypass;
+        autoGain_ = 1.0;
+        init_ = true;
+    }
     const bool doHarm = harmOn && harmAmt > 0.01f;
-    const double hDrv = clampd(harmAmt, 0.0, 1.0) * 0.45;
-    const double att = std::exp(-1.0 / (0.0022 * sr_));
+    const bool doOs2x = doHarm && oversampling >= 2;
+    const double hDrv = clampd(harmAmt, 0.0, 1.0) * (flavor == 2 ? 0.55 : 0.44);
+    const double evenWt = (flavor == 0) ? 0.24 : (flavor == 1 ? 0.16 : 0.12);
+    const double oddWt = (flavor == 2) ? 1.15 : 0.92;
+    const double att = std::exp(-1.0 / (0.0020 * sr_));
     const double rel = std::exp(-1.0 / (0.048 * sr_));
+    const double sibAtt = std::exp(-1.0 / (0.0018 * sr_));
+    const double sibRel = std::exp(-1.0 / (0.055 * sr_));
+    const double rmsCoeff = 1.0 - std::exp(-1.0 / (0.280 * sr_));
+    const double dcR = 0.9965; // ~25 Hz DC blocker for clean asymmetric harmonics
 
     float pk = 0.0f;
     double sumSq = 0.0;
+    double minSibGain = 1.0;
+    double sumAddEnergy = 0.0;
+
     for (int i = 0; i < count; ++i) {
         smoothMid_ += (targetMid - smoothMid_) * 0.003;
         smoothHigh_ += (targetHigh - smoothHigh_) * 0.003;
@@ -599,25 +818,94 @@ void FreshAirDsp::processBlock(float* l, float* r, int count,
         const double srcL = midSide ? 0.5 * (dryL + dryR) : dryL;
         const double srcR = midSide ? srcL : dryR;
 
+        // Smart S/SH/CH Sibilance-Aware Dynamic Air Guard (5.2–8.8 kHz detector)
+        double sibGuard = 1.0;
+        if (sibilanceGuard) {
+            const double mono = 0.5 * (srcL + srcR);
+            const double sib = std::fabs(sibLp_.process(sibHp_.process(mono)));
+            sibEnv_ = flushDenorm(sib > sibEnv_ ? sibAtt * sibEnv_ + (1.0 - sibAtt) * sib : sibRel * sibEnv_ + (1.0 - sibRel) * sib);
+            if (sibEnv_ > 0.065) {
+                const double ratio = (sibEnv_ - 0.065) * 6.5;
+                sibGuard = clampd(1.0 / (1.0 + ratio), 0.25, 1.0); // up to -12 dB sibilance guard
+            }
+            if (sibGuard < minSibGain) minSibGain = sibGuard;
+        } else {
+            sibEnv_ = 0.0;
+        }
+
+        // Phase-gentle Parallel Air Bands
         const double mL = mPkL_.process(mHpL_.process(srcL)), mR = mPkR_.process(mHpR_.process(srcR));
         const double mPk = std::max(std::fabs(mL), std::fabs(mR));
         mEnv_ = flushDenorm(mPk > mEnv_ ? att * mEnv_ + (1.0 - att) * mPk : rel * mEnv_ + (1.0 - rel) * mPk);
-        const double mDyn = mEnv_ > 0.14 ? clampd(0.14 / mEnv_, 0.45, 1.0) : 1.0;
+        const double mDyn = mEnv_ > 0.16 ? clampd(0.16 / mEnv_, 0.45, 1.0) : 1.0;
 
         const double hL = hShL_.process(hHpL_.process(srcL)), hR = hShR_.process(hHpR_.process(srcR));
         const double hPk = std::max(std::fabs(hL), std::fabs(hR));
         hEnv_ = flushDenorm(hPk > hEnv_ ? att * hEnv_ + (1.0 - att) * hPk : rel * hEnv_ + (1.0 - rel) * hPk);
-        const double hDyn = hEnv_ > 0.10 ? clampd(0.10 / hEnv_, 0.40, 1.0) : 1.0;
+        const double hDyn = hEnv_ > 0.12 ? clampd(0.12 / hEnv_, 0.42, 1.0) : 1.0;
 
-        double addL = mL * mDyn * smoothMid_ + hL * hDyn * smoothHigh_;
-        double addR = mR * mDyn * smoothMid_ + hR * hDyn * smoothHigh_;
+        // Sibilance guard smoothly pulls back harshness while leaving vowels & super-air open
+        const double mGain = mDyn * smoothMid_ * (0.45 + 0.55 * sibGuard);
+        const double hGain = hDyn * smoothHigh_ * (0.35 + 0.65 * sibGuard);
+
+        double addL = mL * mGain + hL * hGain;
+        double addR = mR * mGain + hR * hGain;
+
+        // Optional 2x Oversampled Even+Odd Tube/Tape Harmonic Exciter + DC Blocker
         if (doHarm) {
-            addL += fastTanh(addL * 2.2) * hDrv + 0.18 * hDrv * addL * addL;
-            addR += fastTanh(addR * 2.2) * hDrv + 0.18 * hDrv * addR * addR;
+            auto shapeSample = [&](double x) noexcept -> double {
+                const double driven = x * 2.1;
+                const double odd = fastTanh(driven) * oddWt;
+                const double even = (driven * driven) / (1.0 + std::fabs(driven)) * evenWt;
+                return (odd + even) * hDrv;
+            };
+            if (doOs2x) {
+                const double midInL = 0.5 * (prevAddL_ + addL);
+                const double midInR = 0.5 * (prevAddR_ + addR);
+                prevAddL_ = addL;
+                prevAddR_ = addR;
+                const double y0L = osLpL_.process(shapeSample(midInL));
+                const double y1L = osLpL_.process(shapeSample(addL));
+                const double y0R = osLpR_.process(shapeSample(midInR));
+                const double y1R = osLpR_.process(shapeSample(addR));
+                addL += 0.5 * (y0L + y1L);
+                addR += 0.5 * (y0R + y1R);
+            } else {
+                addL += shapeSample(addL);
+                addR += shapeSample(addR);
+            }
+            // DC blocker removes any asymmetric even-harmonic DC offset
+            const double dcOutL = addL - dcX1L_ + dcR * dcY1L_;
+            dcX1L_ = flushDenorm(addL); dcY1L_ = flushDenorm(dcOutL);
+            const double dcOutR = addR - dcX1R_ + dcR * dcY1R_;
+            dcX1R_ = flushDenorm(addR); dcY1R_ = flushDenorm(dcOutR);
+            addL = dcOutL;
+            addR = dcOutR;
+        } else {
+            prevAddL_ = addL; prevAddR_ = addR;
         }
+
+        sumAddEnergy += 0.5 * (addL * addL + addR * addR);
+
+        const double preTrimL = dryL + addL;
+        const double preTrimR = dryR + addR;
+
+        // Smooth Auto Gain Match (optical RMS matching so sparkle never fools your ears!)
+        const double drySq = 0.5 * (dryL * dryL + dryR * dryR);
+        const double wetSq = 0.5 * (preTrimL * preTrimL + preTrimR * preTrimR);
+        rmsDry_ = flushDenorm(rmsDry_ + (drySq - rmsDry_) * rmsCoeff);
+        rmsWet_ = flushDenorm(rmsWet_ + (wetSq - rmsWet_) * rmsCoeff);
+        if (autoTrim && rmsWet_ > 1e-6 && rmsDry_ > 1e-6) {
+            const double targetAuto = clampd(std::sqrt(rmsDry_ / rmsWet_), 0.36, 1.35);
+            autoGain_ += (targetAuto - autoGain_) * 0.0008;
+        } else {
+            autoGain_ += (1.0 - autoGain_) * 0.002;
+        }
+
         const double bm = smoothMix_ * smoothBypass_;
-        const double oL = dryL * (1.0 - bm) + (dryL + addL) * smoothTrim_ * bm;
-        const double oR = dryR * (1.0 - bm) + (dryR + addR) * smoothTrim_ * bm;
+        const double totalTrim = smoothTrim_ * autoGain_;
+        const double oL = dryL * (1.0 - bm) + preTrimL * totalTrim * bm;
+        const double oR = dryR * (1.0 - bm) + preTrimR * totalTrim * bm;
         const float fL = std::isfinite(oL) ? clampf(static_cast<float>(oL), -1.2f, 1.2f) : 0.0f;
         const float fR = std::isfinite(oR) ? clampf(static_cast<float>(oR), -1.2f, 1.2f) : 0.0f;
         l[i] = fL; r[i] = fR;
@@ -628,12 +916,18 @@ void FreshAirDsp::processBlock(float* l, float* r, int count,
     const float pDb = clampf(linToDbF(pk), -60.0f, 6.0f);
     const float rDb = clampf(linToDbF(static_cast<float>(std::sqrt(sumSq / std::max(1, count)))), -60.0f, 6.0f);
     peakHoldDb_ = pDb > peakHoldDb_ ? pDb : std::max(-60.0f, peakHoldDb_ - 0.15f);
+    const float sibGuardDb = sibilanceGuard ? clampf(linToDbF(static_cast<float>(minSibGain)), -12.0f, 0.0f) : 0.0f;
+    const float airBoostAmt = clampf(static_cast<float>(std::sqrt(sumAddEnergy / std::max(1, count)) * 4.5), 0.0f, 1.0f);
+    const float autoTrimDbVal = clampf(linToDbF(static_cast<float>(autoGain_)), -9.0f, 3.0f);
     if (outTel) {
         outTel[0] = pDb;
         outTel[1] = rDb;
         outTel[2] = peakHoldDb_;
         outTel[3] = pk >= 0.99f ? 1.0f : 0.0f;
         outTel[4] = clampf(static_cast<float>(0.5 * (smoothMid_ + smoothHigh_)), 0.0f, 1.0f);
+        outTel[5] = sibGuardDb;
+        outTel[6] = airBoostAmt;
+        outTel[7] = autoTrimDbVal;
     }
 }
 
