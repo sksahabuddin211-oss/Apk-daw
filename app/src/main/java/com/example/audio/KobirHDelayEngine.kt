@@ -28,6 +28,10 @@ class KobirHDelayEngine(private var sr: Double = 48000.0) {
     private var smoothBypass = 1.0
     private var delayInitialized = false
     private var lfoPhase = 0.0
+    private var modL = 0.0
+    private var modR = 0.0
+    private var modStepL = 0.0
+    private var modStepR = 0.0
     private var duckEnv = 0.0
 
     // Warm Lo-Fi vintage filter state (no harsh zero-order hold clicks!)
@@ -56,15 +60,26 @@ class KobirHDelayEngine(private var sr: Double = 48000.0) {
         lastHp = -1.0; lastLp = -1.0
     }
 
+    private fun fastTanh(x: Double): Double {
+        if (x > 3.0) return 1.0
+        if (x < -3.0) return -1.0
+        val x2 = x * x
+        return x * (27.0 + x2) / (27.0 + 9.0 * x2)
+    }
+
     private fun readCubic(buf: FloatArray, delaySamples: Double): Double {
         val sz = buf.size
         var pos = writeIdx - delaySamples
         while (pos < 0.0) pos += sz
-        val i1 = pos.toInt() % sz
-        val frac = pos - pos.toInt()
-        val i0 = (i1 - 1 + sz) % sz
-        val i2 = (i1 + 1) % sz
-        val i3 = (i1 + 2) % sz
+        val pi = pos.toInt()
+        val frac = pos - pi
+        var i1 = pi
+        if (i1 >= sz) i1 -= sz
+        val i0 = if (i1 == 0) sz - 1 else i1 - 1
+        var i2 = i1 + 1
+        if (i2 >= sz) i2 = 0
+        var i3 = i2 + 1
+        if (i3 >= sz) i3 = 0
         val y0 = buf[i0].toDouble(); val y1 = buf[i1].toDouble()
         val y2 = buf[i2].toDouble(); val y3 = buf[i3].toDouble()
         val c0 = y1
@@ -75,10 +90,10 @@ class KobirHDelayEngine(private var sr: Double = 48000.0) {
     }
 
     private fun analogColor(x: Double, mode: Int): Double = when (mode) {
-        1 -> tanh(x * 1.12) / 1.08
-        2 -> tanh(x * 1.28 + 0.04 * x * x) / 1.18
-        3 -> tanh(x * 1.48) / 1.32
-        4 -> tanh(x * 1.72 + 0.08 * x * x) / 1.45
+        1 -> fastTanh(x * 1.12) / 1.08
+        2 -> fastTanh(x * 1.28 + 0.04 * x * x) / 1.18
+        3 -> fastTanh(x * 1.48) / 1.32
+        4 -> fastTanh(x * 1.72 + 0.08 * x * x) / 1.45
         else -> x
     }
 
@@ -142,20 +157,35 @@ class KobirHDelayEngine(private var sr: Double = 48000.0) {
             smoothOutGain += (targetOutGain - smoothOutGain) * 0.003
             smoothBypass += (targetBypass - smoothBypass) * 0.005
 
-            lfoPhase += lfoInc
-            if (lfoPhase > 2.0 * PI) lfoPhase -= 2.0 * PI
-            val modL = sin(lfoPhase) * modDepth
-            val modR = sin(lfoPhase + PI * 0.5) * modDepth
+            val curModL: Double
+            val curModR: Double
+            if (modDepth >= 0.001) {
+                lfoPhase += lfoInc
+                if (lfoPhase > 2.0 * PI) lfoPhase -= 2.0 * PI
+                if ((i and 7) == 0) {
+                    val tL = sin(lfoPhase) * modDepth
+                    val tR = sin(lfoPhase + PI * 0.5) * modDepth
+                    modStepL = (tL - modL) * 0.125
+                    modStepR = (tR - modR) * 0.125
+                }
+                modL += modStepL
+                modR += modStepR
+                curModL = modL
+                curModR = modR
+            } else {
+                modL = 0.0; modR = 0.0; modStepL = 0.0; modStepR = 0.0
+                curModL = 0.0; curModR = 0.0
+            }
 
-            var tapL = readCubic(bufL, (smoothDelaySmp + modL).coerceIn(2.0, maxDelaySamples - 8.0))
-            var tapR = readCubic(bufR, (smoothDelaySmp + modR).coerceIn(2.0, maxDelaySamples - 8.0))
+            var tapL = readCubic(bufL, (smoothDelaySmp + curModL).coerceIn(2.0, maxDelaySamples - 8.0))
+            var tapR = readCubic(bufR, (smoothDelaySmp + curModR).coerceIn(2.0, maxDelaySamples - 8.0))
 
             // Warm vintage Lo-Fi bandwidth & soft tape saturation (zero harsh buzzing crackle!)
             if (state.loFi) {
                 lofiLpL += lofiAlpha * (tapL - lofiLpL)
                 lofiLpR += lofiAlpha * (tapR - lofiLpR)
-                tapL = tanh(lofiLpL * 1.45) / 1.32
-                tapR = tanh(lofiLpR * 1.45) / 1.32
+                tapL = fastTanh(lofiLpL * 1.45) / 1.32
+                tapR = fastTanh(lofiLpR * 1.45) / 1.32
             }
 
             if (state.analogMode > 0) {
@@ -165,8 +195,8 @@ class KobirHDelayEngine(private var sr: Double = 48000.0) {
             if (hpHz > 25.0) { tapL = hpL.process(tapL); tapR = hpR.process(tapR) }
             if (lpHz < sr * 0.44) { tapL = lpL.process(tapL); tapR = lpR.process(tapR) }
 
-            val safeTapL = tanh(tapL).coerceIn(-1.5, 1.5)
-            val safeTapR = tanh(tapR).coerceIn(-1.5, 1.5)
+            val safeTapL = fastTanh(tapL).coerceIn(-1.5, 1.5)
+            val safeTapR = fastTanh(tapR).coerceIn(-1.5, 1.5)
 
             val inInjectL = if (state.freeze) 0.0 else dryL
             val inInjectR = if (state.freeze) 0.0 else dryR
@@ -186,7 +216,7 @@ class KobirHDelayEngine(private var sr: Double = 48000.0) {
                     bufR[writeIdx] = (inInjectR + safeTapR * smoothFb).coerceIn(-3.0, 3.0).toFloat()
                 }
             }
-            writeIdx = (writeIdx + 1) % maxDelaySamples
+            if (++writeIdx >= maxDelaySamples) writeIdx = 0
 
             var duckG = 1.0
             if (duckAmt > 0.01) {

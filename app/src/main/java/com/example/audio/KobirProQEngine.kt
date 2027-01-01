@@ -105,6 +105,8 @@ class KobirProQEngine(sampleRate: Double = 48000.0) {
     private val tiltHigh = Array(PROQ_MAX_BANDS) { Array(maxStages) { Biquad64() } }
     private val scFilters = Array(PROQ_MAX_BANDS) { Biquad64() }
     private val stageCount = IntArray(PROQ_MAX_BANDS) { 1 }
+    private val activeBandIndices = IntArray(PROQ_MAX_BANDS)
+    private var activeBandCount = 0
     private val dynEnv = DoubleArray(PROQ_MAX_BANDS)
     val dynDeltaDb = FloatArray(PROQ_MAX_BANDS)
 
@@ -138,17 +140,25 @@ class KobirProQEngine(sampleRate: Double = 48000.0) {
 
         val naturalPhase = state.processingMode == ProQProcessingMode.NATURAL_PHASE
         val list = state.bands
+        var active = 0
         for (i in 0 until PROQ_MAX_BANDS) {
             if (i < list.size) {
                 val b = list[i]
                 bands[i] = b
-                updateBandCoeffs(i, dynDeltaDb[i].toDouble(), naturalPhase)
+                if (b.enabled) {
+                    activeBandIndices[active++] = i
+                    updateBandCoeffs(i, dynDeltaDb[i].toDouble(), naturalPhase)
+                } else {
+                    dynEnv[i] = 0.0
+                    dynDeltaDb[i] = 0f
+                }
             } else if (bands[i].enabled) {
                 bands[i] = bands[i].copy(enabled = false)
                 dynEnv[i] = 0.0
                 dynDeltaDb[i] = 0f
             }
         }
+        activeBandCount = active
         firDirty = true
     }
 
@@ -188,16 +198,17 @@ class KobirProQEngine(sampleRate: Double = 48000.0) {
             rebuildLinearPhaseFir()
         }
 
+        val nActive = activeBandCount
         var anySolo = false
-        for (i in 0 until PROQ_MAX_BANDS) {
-            if (bands[i].enabled && bands[i].solo) { anySolo = true; break }
+        for (ai in 0 until nActive) {
+            if (bands[activeBandIndices[ai]].solo) { anySolo = true; break }
         }
 
         // Block-rate dynamic EQ envelope detection (zero zipper noise, ultra-low CPU)
         var worstGr = 0f
-        for (i in 0 until PROQ_MAX_BANDS) {
+        for (ai in 0 until nActive) {
+            val i = activeBandIndices[ai]
             val b = bands[i]
-            if (!b.enabled) continue
             if (b.dynEnabled || dynamicAll) {
                 val detL = if (b.dynSidechain && sidechainL != null) sidechainL else left
                 val detR = if (b.dynSidechain && sidechainR != null) sidechainR else right
@@ -257,10 +268,10 @@ class KobirProQEngine(sampleRate: Double = 48000.0) {
                 firWriteIdx = (firWriteIdx + 1) % firTaps
                 procL = accL
                 procR = accR
-            } else {
-                for (i in 0 until PROQ_MAX_BANDS) {
+            } else if (nActive > 0) {
+                for (ai in 0 until nActive) {
+                    val i = activeBandIndices[ai]
                     val b = bands[i]
-                    if (!b.enabled) continue
                     if (anySolo && !b.solo) continue
 
                     val pl = b.placement

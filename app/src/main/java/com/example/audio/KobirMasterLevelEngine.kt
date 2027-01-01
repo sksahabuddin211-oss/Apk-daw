@@ -194,9 +194,11 @@ class KobirMasterLevelEngine(private var sr: Double = 48000.0) {
             // Lookahead write/read
             laL[laIdx] = inL.toFloat()
             laR[laIdx] = inR.toFloat()
-            val delL = laL[(laIdx + 1) % laSamples].toDouble()
-            val delR = laR[(laIdx + 1) % laSamples].toDouble()
-            laIdx = (laIdx + 1) % laSamples
+            var rdIdx = laIdx + 1
+            if (rdIdx >= laSamples) rdIdx = 0
+            val delL = laL[rdIdx].toDouble()
+            val delR = laR[rdIdx].toDouble()
+            laIdx = rdIdx
 
             // Oversampled True-Peak detector on incoming (lookahead) signal
             val tpL = oversampledPeak(inL, prevL, osFactor)

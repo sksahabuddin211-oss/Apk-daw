@@ -30,6 +30,8 @@ class KobirVintageVerbEngine(private var sr: Double = 48000.0) {
     private val fdnBass = DoubleArray(numLines)
     private val fdnOut = DoubleArray(numLines)
     private val lfoPhase = DoubleArray(numLines) { it * (2.0 * PI / numLines) }
+    private val lfoMod = DoubleArray(numLines)
+    private val lfoModStep = DoubleArray(numLines)
 
     // 4-stage all-pass diffuser (2 early + 2 late)
     private val apBase = intArrayOf(149, 311, 467, 673)
@@ -103,7 +105,9 @@ class KobirVintageVerbEngine(private var sr: Double = 48000.0) {
         var w = x + delayed * g
         if (abs(w) < 1e-22) w = 0.0
         buf[idx] = w.coerceIn(-4.0, 4.0).toFloat()
-        idxArr[stage] = (idx + 1) % buf.size
+        var nextIdx = idx + 1
+        if (nextIdx >= buf.size) nextIdx = 0
+        idxArr[stage] = nextIdx
         return y
     }
 
@@ -188,16 +192,19 @@ class KobirVintageVerbEngine(private var sr: Double = 48000.0) {
             }
 
             // Smooth linearly interpolated pre-delay ring buffer (zero click when moving pre-delay!)
+            val preSz = preBufL.size
             preBufL[preIdx] = inL.toFloat()
             preBufR[preIdx] = inR.toFloat()
             var rdPre = preIdx - smoothPreSmp
-            while (rdPre < 0.0) rdPre += preBufL.size
-            val pi0 = rdPre.toInt() % preBufL.size
-            val pi1 = (pi0 + 1) % preBufL.size
+            while (rdPre < 0.0) rdPre += preSz
+            var pi0 = rdPre.toInt()
+            if (pi0 >= preSz) pi0 -= preSz
+            var pi1 = pi0 + 1
+            if (pi1 >= preSz) pi1 = 0
             val pFrac = rdPre - rdPre.toInt()
             var pL = preBufL[pi0] + (preBufL[pi1] - preBufL[pi0]) * pFrac
             var pR = preBufR[pi0] + (preBufR[pi1] - preBufR[pi0]) * pFrac
-            preIdx = (preIdx + 1) % preBufL.size
+            if (++preIdx >= preSz) preIdx = 0
 
             // Early reflection diffusion (2 all-pass stages)
             pL = processAllPass(apBufL[0], apIdxL, 0, pL, earlyDiff)
@@ -205,21 +212,32 @@ class KobirVintageVerbEngine(private var sr: Double = 48000.0) {
             pR = processAllPass(apBufR[0], apIdxR, 0, pR, earlyDiff)
             pR = processAllPass(apBufR[1], apIdxR, 1, pR, earlyDiff * 0.85)
 
-            // Read 8 modulated FDN delay lines with linear interpolation
+            // Read 8 modulated FDN delay lines with control-rate LFO (8x fewer sin() calls!)
+            val updateLfo = (i and 7) == 0
+            val hasMod = modDepthSmp > 0.001
             var sum = 0.0
             for (k in 0 until numLines) {
                 val buf = fdnBufs[k]
                 val sz = buf.size
-                val ph = lfoPhase[k] + lfoInc * (1.0 + k * 0.11 + algo.chaos * 0.35)
-                lfoPhase[k] = if (ph > 2.0 * PI) ph - 2.0 * PI else ph
-                val modOffset = sin(ph) * modDepthSmp
+                val modOffset = if (hasMod) {
+                    val ph = lfoPhase[k] + lfoInc * (1.0 + k * 0.11 + algo.chaos * 0.35)
+                    lfoPhase[k] = if (ph > 2.0 * PI) ph - 2.0 * PI else ph
+                    if (updateLfo) {
+                        val target = sin(lfoPhase[k]) * modDepthSmp
+                        lfoModStep[k] = (target - lfoMod[k]) * 0.125
+                    }
+                    val nextMod = lfoMod[k] + lfoModStep[k]
+                    lfoMod[k] = nextMod
+                    nextMod
+                } else 0.0
                 smoothLineLen[k] += (targetLineLen[k] - smoothLineLen[k]) * 0.0008
                 val delayF = (smoothLineLen[k] + modOffset).coerceIn(32.0, sz - 4.0)
-                val readPos = fdnIdx[k] - delayF
-                var rp = readPos
+                var rp = fdnIdx[k] - delayF
                 while (rp < 0.0) rp += sz
-                val i0 = rp.toInt() % sz
-                val i1 = (i0 + 1) % sz
+                var i0 = rp.toInt()
+                if (i0 >= sz) i0 -= sz
+                var i1 = i0 + 1
+                if (i1 >= sz) i1 = 0
                 val frac = rp - rp.toInt()
                 val raw = buf[i0] + (buf[i1] - buf[i0]) * frac
 
@@ -239,13 +257,15 @@ class KobirVintageVerbEngine(private var sr: Double = 48000.0) {
             // Householder unitary feedback matrix: y_k = x_k - (2/N) * sum(x)
             val scatter = sum * (2.0 / numLines)
             for (k in 0 until numLines) {
-                val inject = if (k % 2 == 0) pL else pR
+                val inject = if ((k and 1) == 0) pL else pR
                 var nextVal = (fdnOut[k] - scatter) * lineGains[k] + inject * 0.26
                 if (isDirty) nextVal = tanh(nextVal * 1.45) / 1.45
                 if (abs(nextVal) < 1e-22) nextVal = 0.0
                 val buf = fdnBufs[k]
-                buf[fdnIdx[k]] = nextVal.coerceIn(-4.0, 4.0).toFloat()
-                fdnIdx[k] = (fdnIdx[k] + 1) % buf.size
+                val idx = fdnIdx[k]
+                buf[idx] = nextVal.coerceIn(-4.0, 4.0).toFloat()
+                val nextIdx = idx + 1
+                fdnIdx[k] = if (nextIdx >= buf.size) 0 else nextIdx
             }
 
             // Stereo tap accumulation + late all-pass diffusion

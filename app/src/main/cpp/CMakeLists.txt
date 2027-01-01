@@ -11,6 +11,7 @@ add_library(kobir_audio SHARED
 
 target_compile_options(kobir_audio PRIVATE
     -O3
+    -DNDEBUG
     -ffast-math
     -fvisibility=hidden
     -Wall

@@ -143,18 +143,16 @@ private class PluginSlotState(val type: DawPluginType, sr: Float) {
         }
         val gr = process(left, right, count, pluginId, sr, bpm)
         if (needBlend && safeCount > 0) {
-            // Smooth ~4ms click-free crossfade in native C++17 (auto JVM fallback in tests)
+            // Zero-copy in-place ~4ms click-free crossfade (eliminates 6x JNI array copies per block)
             val coeff = (1f / (0.004f * sr.coerceAtLeast(8000f))).coerceIn(0.001f, 0.05f)
-            smoothMix = NativeAudioBridge.applyCrossfadeBlend(
-                left = left,
-                right = right,
-                dryL = dryBufL,
-                dryR = dryBufR,
-                count = safeCount,
-                smoothMix = smoothMix,
-                targetMix = targetMix,
-                coeff = coeff
-            )
+            var sm = smoothMix
+            for (i in 0 until safeCount) {
+                sm += (targetMix - sm) * coeff
+                val inv = 1f - sm
+                left[i] = dryBufL[i] * inv + left[i] * sm
+                right[i] = dryBufR[i] * inv + right[i] * sm
+            }
+            smoothMix = if (abs(sm - targetMix) < 0.0005f) targetMix else sm
         } else {
             smoothMix = targetMix
         }
@@ -170,10 +168,13 @@ private class PluginSlotState(val type: DawPluginType, sr: Float) {
                 KobirProQStore.liveEngines[pluginId] = eng
                 val state = KobirProQStore.currentState(pluginId)
                 val take = count.coerceAtMost(proQPreL.size)
-                System.arraycopy(left, 0, proQPreL, 0, take)
-                System.arraycopy(right, 0, proQPreR, 0, take)
+                val wantSpec = state.analyzerMode != ProQAnalyzerMode.OFF && take > 0
+                if (wantSpec) {
+                    System.arraycopy(left, 0, proQPreL, 0, take)
+                    System.arraycopy(right, 0, proQPreR, 0, take)
+                }
                 val gr = eng.processBlock(left, right, count, state)
-                if (state.analyzerMode != ProQAnalyzerMode.OFF && take > 0) {
+                if (wantSpec) {
                     KobirProQStore.spectrumFor(pluginId).pushSamples(proQPreL, proQPreR, left, right, take)
                 }
                 gr

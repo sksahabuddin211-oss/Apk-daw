@@ -55,15 +55,45 @@ jobs:
             [ -d "$SDK_DIR/cmake/3.22.1" ] || yes | "$SDKMGR" "cmake;3.22.1"
           fi
 
-      - name: Build Debug APK
+      - name: Build Optimized Release APK (re-signed for upgrade)
         run: |
           chmod +x gradlew || true
+          TMP_KS=/tmp/ci-upload.jks
+          rm -f "$TMP_KS"
+          keytool -genkeypair -noprompt \
+            -keystore "$TMP_KS" \
+            -storepass android \
+            -alias upload \
+            -keypass android \
+            -keyalg RSA -keysize 2048 -validity 3650 \
+            -dname "CN=Kobir Studio CI,O=Kobir,C=US"
+          export KEYSTORE_PATH="$TMP_KS"
+          export STORE_PASSWORD=android
+          export KEY_PASSWORD=android
           if [ -f gradlew ]; then
-            ./gradlew :app:assembleDebug --no-daemon
+            ./gradlew :app:assembleRelease --no-daemon
           else
-            gradle :app:assembleDebug --no-daemon
+            gradle :app:assembleRelease --no-daemon
           fi
-          cp app/build/outputs/apk/debug/app-debug.apk KobirStudio.apk
+          rm -f "$TMP_KS"
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER="$(find "$SDK_DIR/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          ZIPALIGN="$(find "$SDK_DIR/build-tools" -name zipalign -type f | sort -V | tail -n 1)"
+          RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          if [ -n "$ZIPALIGN" ] && [ -x "$ZIPALIGN" ]; then
+            "$ZIPALIGN" -f -p 4 "$RELEASE_APK" /tmp/kobir-aligned.apk
+          else
+            cp "$RELEASE_APK" /tmp/kobir-aligned.apk
+          fi
+          "$APKSIGNER" sign \
+            --ks debug.keystore \
+            --ks-key-alias androiddebugkey \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --out KobirStudio.apk \
+            /tmp/kobir-aligned.apk
+          "$APKSIGNER" verify KobirStudio.apk
+          rm -f /tmp/kobir-aligned.apk
           sha256sum KobirStudio.apk > SHA256SUMS.txt
 
       - name: Upload Kobir Studio APK
@@ -78,7 +108,7 @@ jobs:
         with:
           tag_name: latest-apk
           name: Kobir Studio Latest APK
-          body: "Automated debug APK build with SHA-256 verification."
+          body: "Automated Release-optimized APK build (re-signed with project key for in-place upgrade) with SHA-256 verification."
           files: |
             KobirStudio.apk
             SHA256SUMS.txt

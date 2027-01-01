@@ -280,7 +280,7 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                     val sideDb = toDb(sqrt(sumS2 / chunk).toFloat())
 
                     specTick++
-                    if (specTick % 2 == 0 || cachedBins.isEmpty()) {
+                    if (specTick % 4 == 0 || cachedBins.isEmpty()) {
                         cachedBins = fftAnalyzer.computeNormalizedBins(audio, sCount, 2, sr.toFloat())
                     }
 
@@ -378,26 +378,38 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
             var meterTick = 0
             val declickSamples = 128
 
-            // Tight ring buffer headroom keeps latency ultra-responsive while preventing glitches
-            val targetNativeHeadroom = when (mode) {
-                DawLatencyMode.ZERO_LIVE -> 512
-                DawLatencyMode.ULTRA_LOW -> 768
-                DawLatencyMode.BALANCED -> 1024
-                DawLatencyMode.SAFE -> 1536
+            // Balanced low-latency baseline headroom with adaptive bump on real-device CPU spikes
+            fun baselineHeadroom(m: DawLatencyMode): Int = when (m) {
+                DawLatencyMode.ZERO_LIVE -> 768
+                DawLatencyMode.ULTRA_LOW -> 1024
+                DawLatencyMode.BALANCED -> 1536
+                DawLatencyMode.SAFE -> 2560
             }
+            var lastMode = mode
+            var adaptiveHeadroom = baselineHeadroom(mode)
 
             try {
                 audioTrack?.play()
                 while (audioThreadRunning && isPlayingFlag.get() && sessionSeq.get() == mySession) {
                     val curMode = latencyModeRef.get()
+                    if (curMode != lastMode) {
+                        lastMode = curMode
+                        adaptiveHeadroom = baselineHeadroom(curMode)
+                    }
                     val chunk = curMode.blockFrames.coerceIn(64, maxChunk)
+                    val blockBudgetNs = (chunk.toLong() * 1_000_000_000L) / sr
 
-                    // For native AAudio: pace producer tightly with sub-millisecond park
+                    // For native AAudio: sleep precisely until buffer drains to ~70% of headroom (prevents CPU starvation!)
                     if (useNativeAAudio) {
                         if (!NativeAudioBridge.isRunning()) break
                         val buffered = NativeAudioBridge.getBufferedFrames()
-                        if (buffered > targetNativeHeadroom) {
-                            LockSupport.parkNanos(500_000L)
+                        if (buffered < chunk && adaptiveHeadroom < 4096) {
+                            adaptiveHeadroom = min(4096, adaptiveHeadroom + 256)
+                        }
+                        if (buffered > adaptiveHeadroom) {
+                            val drainFrames = max(64, buffered - (adaptiveHeadroom * 7) / 10)
+                            val sleepNs = ((drainFrames.toLong() * 1_000_000_000L) / sr).coerceIn(500_000L, 4_000_000L)
+                            LockSupport.parkNanos(sleepNs)
                             continue
                         }
                     }
@@ -422,6 +434,7 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                         break
                     }
 
+                    val dspStartNs = System.nanoTime()
                     val meterOut = state.processBlock(
                         tracks = tracks,
                         buses = busesRef.get(),
@@ -435,6 +448,12 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                         out = outFloat,
                         skipFinalSafetyClip = useNativeAAudio
                     )
+                    if (useNativeAAudio && adaptiveHeadroom < 4096) {
+                        val elapsedNs = System.nanoTime() - dspStartNs
+                        if (elapsedNs > (blockBudgetNs * 65L) / 100L) {
+                            adaptiveHeadroom = min(4096, adaptiveHeadroom + 256)
+                        }
+                    }
 
                     val doFade = declickPending.compareAndSet(true, false)
                     val sampleCount = chunk * 2

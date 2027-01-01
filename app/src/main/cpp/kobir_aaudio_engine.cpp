@@ -218,10 +218,10 @@ bool KobirAAudioEngine::start(int32_t sampleRate, int32_t latencyMode) {
     const int32_t burstMult = [&]() {
         switch (static_cast<LatencyMode>(latencyMode)) {
             case LatencyMode::ZERO_LIVE: return 2;
-            case LatencyMode::ULTRA_LOW: return 2;
-            case LatencyMode::BALANCED:  return 3;
+            case LatencyMode::ULTRA_LOW: return 3;
+            case LatencyMode::BALANCED:  return 4;
             case LatencyMode::SAFE:
-            default:                     return 4;
+            default:                     return 5;
         }
     }();
     const int32_t targetBuf = std::clamp(burst * burstMult, burst * 2, std::max(burst * 2, capacity));
@@ -323,16 +323,23 @@ int32_t KobirAAudioEngine::onAudioData(void* audioData, int32_t numFrames) noexc
     const uint32_t req = static_cast<uint32_t>(numFrames);
     const uint32_t readFrames = mRing.read(out, req);
 
-    // Smooth decay-to-zero on brief underrun instead of harsh digital pop!
+    // Smooth linear fade-to-zero on brief underrun + de-click ramp on recovery
     if (readFrames < req) {
-        float holdL = (readFrames > 0u) ? out[(readFrames - 1u) * 2u] : mLastOutL;
-        float holdR = (readFrames > 0u) ? out[(readFrames - 1u) * 2u + 1u] : mLastOutR;
-        for (uint32_t i = readFrames; i < req; ++i) {
-            holdL *= 0.96f;
-            holdR *= 0.96f;
-            out[i * 2u] = holdL;
-            out[i * 2u + 1u] = holdR;
+        const float startL = (readFrames > 0u) ? out[(readFrames - 1u) * 2u] : mLastOutL;
+        const float startR = (readFrames > 0u) ? out[(readFrames - 1u) * 2u + 1u] : mLastOutR;
+        const uint32_t missing = req - readFrames;
+        const uint32_t fadeLen = std::min(missing, 64u);
+        const float invFade = 1.0f / static_cast<float>(fadeLen);
+        for (uint32_t i = 0; i < fadeLen; ++i) {
+            const float gain = 1.0f - (static_cast<float>(i + 1u) * invFade);
+            out[(readFrames + i) * 2u] = startL * gain;
+            out[(readFrames + i) * 2u + 1u] = startR * gain;
         }
+        if (missing > fadeLen) {
+            std::memset(out + (readFrames + fadeLen) * 2u, 0,
+                        static_cast<size_t>(missing - fadeLen) * 2u * sizeof(float));
+        }
+        mDeclickPending.store(true, std::memory_order_release);
     }
 
     // Play/Seek de-click fade-in ramp

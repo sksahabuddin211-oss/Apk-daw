@@ -66,7 +66,9 @@ import com.example.ui.theme.LedAmberWarn
 import com.example.ui.theme.LedGreenSafe
 import com.example.ui.theme.LedRecordRed
 import com.example.ui.theme.MonoFontFamily
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
@@ -101,17 +103,22 @@ fun KobirProQFace(
     var dynDeltas by remember { mutableStateOf(FloatArray(PROQ_MAX_BANDS)) }
     var widthReadout by remember { mutableFloatStateOf(1f) }
 
-    // Poll real-time 4096/8192/16384 FFT analyzer & dynamic band deltas cleanly on UI loop (~20 Hz)
+    // Poll real-time 4096/8192/16384 FFT analyzer off the Main thread (~15 Hz) so UI stays silky smooth
     LaunchedEffect(pluginId, state.analyzerMode, state.fftSize, state.analyzerSpeed) {
+        val spec = KobirProQStore.spectrumFor(pluginId)
         while (true) {
             if (state.analyzerMode != ProQAnalyzerMode.OFF) {
-                val spec = KobirProQStore.spectrumFor(pluginId)
-                val (pre, post, pk) = spec.compute(
-                    fftSize = state.fftSize.size,
-                    bins = state.analyzerResolution,
-                    speed = state.analyzerSpeed,
-                    sr = 48000f
-                )
+                val fftSz = state.fftSize.size
+                val res = state.analyzerResolution
+                val spd = state.analyzerSpeed
+                val (pre, post, pk) = withContext(Dispatchers.Default) {
+                    spec.compute(
+                        fftSize = fftSz,
+                        bins = res,
+                        speed = spd,
+                        sr = 48000f
+                    )
+                }
                 preBins = pre
                 postBins = post
                 peakBins = pk
@@ -121,7 +128,7 @@ fun KobirProQFace(
                 dynDeltas = eng.dynDeltaDb.copyOf()
                 widthReadout = eng.stereoWidth
             }
-            delay(55L)
+            delay(66L)
         }
     }
 
