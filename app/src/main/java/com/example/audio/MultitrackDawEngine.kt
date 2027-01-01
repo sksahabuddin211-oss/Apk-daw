@@ -741,14 +741,11 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
         private val scLpf = DoubleBiquad().apply { setLowPass(3800.0, sr.toDouble(), 0.7071) }
         private var scEnv = 0.0
         private var scSmoothGain = 1.0
-        private var revDuckEnv = 0.0
-        private var revDuckGain = 1.0
-        private var dlyDuckEnv = 0.0
-        private var dlyDuckGain = 1.0
+        // Vocal Blend Engines embedded directly inside existing AUX REV & AUX DLY buses
+        private val auxRevBlend = VocalBlendEngine(sr, isReverbBus = true)
+        private val auxDlyBlend = VocalBlendEngine(sr, isReverbBus = false)
         private val scTrigBuf = FloatArray(2048)
         private val duckGainBuf = FloatArray(2048)
-        private val revDuckBuf = FloatArray(2048)
-        private val dlyDuckBuf = FloatArray(2048)
 
         // Automatic Plugin Delay Compensation (PDC) — lazily allocated ONLY when latent plugin is active
         private val maxPdcSamples = 2048
@@ -1225,33 +1222,28 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                 busPeakR[bus.id] = pkR
             }
 
-            // Shared AUX REVERB Send Bus — Custom ANY-plugin chain OR built-in VintageVerb + Ducking Tail!
+            // Shared AUX REVERB Send Bus — Vocal Blend Engine + Custom ANY-plugin chain OR built-in VintageVerb!
             var auxRevDuckDbBlock = 0f
             val revRetGain = masterFx.reverbReturnGain.coerceIn(0f, 1f)
             if (hasRevSend && revRetGain > 0.005f) {
                 revTailBlocks = ((sr * 3.8f) / n.coerceAtLeast(1)).toInt().coerceAtLeast(16)
             }
             if (revRetGain > 0.005f && revTailBlocks > 0) {
-                // Capture dry vocal send envelope BEFORE reverb for smooth cinematic Ducking Tail
-                if (masterFx.reverbDuckEnabled && masterFx.reverbDuckDepthDb > 0.1f) {
-                    val rAtt = exp(-1.0 / (0.018 * sr))
-                    val rRel = exp(-1.0 / (masterFx.reverbDuckReleaseMs.coerceIn(60f, 800f) * 0.001 * sr))
-                    val maxRDuck = masterFx.reverbDuckDepthDb.coerceIn(0f, 10f).toDouble()
-                    var minRG = 1.0
-                    for (i in 0 until n) {
-                        val pk = max(abs(revSendL[i]), abs(revSendR[i])).toDouble()
-                        revDuckEnv = if (pk > revDuckEnv) rAtt * revDuckEnv + (1.0 - rAtt) * pk else rRel * revDuckEnv + (1.0 - rRel) * pk
-                        val dDb = min(maxRDuck, max(0.0, 20.0 * log10(max(revDuckEnv, 1e-5)) + 28.0) * 0.45)
-                        val tg = DspEngine.dbToLinear(-dDb.toFloat()).toDouble()
-                        revDuckGain += (tg - revDuckGain) * 0.08
-                        if (revDuckGain < minRG) minRG = revDuckGain
-                        revDuckBuf[i] = revDuckGain.toFloat()
-                    }
-                    auxRevDuckDbBlock = (20.0 * log10(max(minRG, 1e-3))).toFloat().coerceAtMost(0f)
-                } else {
-                    revDuckGain = 1.0
-                    revDuckBuf.fill(1f, 0, n)
-                }
+                auxRevBlend.processSendPre(
+                    left = revSendL,
+                    right = revSendR,
+                    count = n,
+                    enabled = masterFx.vocalBlendEnabled,
+                    blendAmount = masterFx.vocalBlendAmount,
+                    preset = masterFx.vocalBlendPreset,
+                    deEssEnabled = masterFx.vocalBlendDeEss,
+                    tempoPreDelayEnabled = masterFx.vocalBlendTempoPreDelay,
+                    duckEnabled = masterFx.reverbDuckEnabled,
+                    duckDepthDb = masterFx.reverbDuckDepthDb,
+                    duckReleaseMs = masterFx.reverbDuckReleaseMs,
+                    bpm = bpm
+                )
+                auxRevDuckDbBlock = auxRevBlend.lastDuckDb
 
                 val useCustomRevChain = masterFx.auxReverbPlugins.isNotEmpty()
                 if (useCustomRevChain) {
@@ -1265,73 +1257,88 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                     )
                     pluginGrDb.putAll(auxReverbFxChain.lastPluginGrDb)
                     pluginOutDb.putAll(auxReverbFxChain.lastPluginOutDb)
-                    for (i in 0 until n) {
-                        val g = revRetGain * revDuckBuf[i]
-                        mixL[i] += revSendL[i] * g
-                        mixR[i] += revSendR[i] * g
-                    }
+                    auxRevBlend.processReturnBlend(
+                        wetL = revSendL,
+                        wetR = revSendR,
+                        mixL = mixL,
+                        mixR = mixR,
+                        count = n,
+                        returnGain = revRetGain,
+                        enabled = masterFx.vocalBlendEnabled,
+                        blendAmount = masterFx.vocalBlendAmount,
+                        preset = masterFx.vocalBlendPreset,
+                        pocket3dEnabled = masterFx.vocalBlend3dPocket
+                    )
                     if (!hasRevSend) revTailBlocks--
                 } else {
                     val vvState = KobirV2Store.vintageVerb.current(KobirV2Store.AUX_REVERB_PLUGIN_ID)
                     if (!vvState.bypass) {
                         auxVintageVerb.processBlock(revSendL, revSendR, n, vvState)
-                        for (i in 0 until n) {
-                            val g = revRetGain * revDuckBuf[i]
-                            mixL[i] += revSendL[i] * g
-                            mixR[i] += revSendR[i] * g
-                        }
+                        auxRevBlend.processReturnBlend(
+                            wetL = revSendL,
+                            wetR = revSendR,
+                            mixL = mixL,
+                            mixR = mixR,
+                            count = n,
+                            returnGain = revRetGain,
+                            enabled = masterFx.vocalBlendEnabled,
+                            blendAmount = masterFx.vocalBlendAmount,
+                            preset = masterFx.vocalBlendPreset,
+                            pocket3dEnabled = masterFx.vocalBlend3dPocket
+                        )
                         if (!hasRevSend) revTailBlocks--
                     } else {
                         revTailBlocks = 0
                     }
                 }
             } else {
-                revDuckEnv = 0.0
-                revDuckGain = 1.0
+                auxRevBlend.reset()
             }
 
-            // Shared AUX DELAY Send Bus — smooth Ducking Tail blooms gracefully in vocal pauses!
+            // Shared AUX DELAY Send Bus — Vocal Blend Engine + H-Delay with silky Ducking Tail & 3D Pocket!
             var auxDlyDuckDbBlock = 0f
             val dlyRetGain = masterFx.delayReturnGain.coerceIn(0f, 1f)
             if (hasDlySend && dlyRetGain > 0.005f) {
                 dlyTailBlocks = ((sr * 3.2f) / n.coerceAtLeast(1)).toInt().coerceAtLeast(16)
             }
             if (dlyRetGain > 0.005f && dlyTailBlocks > 0) {
-                if (masterFx.delayDuckEnabled && masterFx.delayDuckDepthDb > 0.1f) {
-                    val dAtt = exp(-1.0 / (0.016 * sr))
-                    val dRel = exp(-1.0 / (masterFx.delayDuckReleaseMs.coerceIn(60f, 900f) * 0.001 * sr))
-                    val maxDDuck = masterFx.delayDuckDepthDb.coerceIn(0f, 10f).toDouble()
-                    var minDG = 1.0
-                    for (i in 0 until n) {
-                        val pk = max(abs(dlySendL[i]), abs(dlySendR[i])).toDouble()
-                        dlyDuckEnv = if (pk > dlyDuckEnv) dAtt * dlyDuckEnv + (1.0 - dAtt) * pk else dRel * dlyDuckEnv + (1.0 - dRel) * pk
-                        val dDb = min(maxDDuck, max(0.0, 20.0 * log10(max(dlyDuckEnv, 1e-5)) + 28.0) * 0.48)
-                        val tg = DspEngine.dbToLinear(-dDb.toFloat()).toDouble()
-                        dlyDuckGain += (tg - dlyDuckGain) * 0.08
-                        if (dlyDuckGain < minDG) minDG = dlyDuckGain
-                        dlyDuckBuf[i] = dlyDuckGain.toFloat()
-                    }
-                    auxDlyDuckDbBlock = (20.0 * log10(max(minDG, 1e-3))).toFloat().coerceAtMost(0f)
-                } else {
-                    dlyDuckGain = 1.0
-                    dlyDuckBuf.fill(1f, 0, n)
-                }
+                auxDlyBlend.processSendPre(
+                    left = dlySendL,
+                    right = dlySendR,
+                    count = n,
+                    enabled = masterFx.vocalBlendEnabled,
+                    blendAmount = masterFx.vocalBlendAmount,
+                    preset = masterFx.vocalBlendPreset,
+                    deEssEnabled = masterFx.vocalBlendDeEss,
+                    tempoPreDelayEnabled = false,
+                    duckEnabled = masterFx.delayDuckEnabled,
+                    duckDepthDb = masterFx.delayDuckDepthDb,
+                    duckReleaseMs = masterFx.delayDuckReleaseMs,
+                    bpm = bpm
+                )
+                auxDlyDuckDbBlock = auxDlyBlend.lastDuckDb
 
                 val hdState = KobirV2Store.hDelay.current(KobirV2Store.AUX_DELAY_PLUGIN_ID)
                 if (!hdState.bypass) {
                     auxHDelay.processBlock(dlySendL, dlySendR, n, hdState, bpm)
-                    for (i in 0 until n) {
-                        val g = dlyRetGain * dlyDuckBuf[i]
-                        mixL[i] += dlySendL[i] * g
-                        mixR[i] += dlySendR[i] * g
-                    }
+                    auxDlyBlend.processReturnBlend(
+                        wetL = dlySendL,
+                        wetR = dlySendR,
+                        mixL = mixL,
+                        mixR = mixR,
+                        count = n,
+                        returnGain = dlyRetGain,
+                        enabled = masterFx.vocalBlendEnabled,
+                        blendAmount = masterFx.vocalBlendAmount,
+                        preset = masterFx.vocalBlendPreset,
+                        pocket3dEnabled = masterFx.vocalBlend3dPocket
+                    )
                     if (!hasDlySend) dlyTailBlocks--
                 } else {
                     dlyTailBlocks = 0
                 }
             } else {
-                dlyDuckEnv = 0.0
-                dlyDuckGain = 1.0
+                auxDlyBlend.reset()
             }
 
             // Synthesized Metronome Click Track

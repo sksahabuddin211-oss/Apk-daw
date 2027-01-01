@@ -110,6 +110,7 @@ fun SlideUpMixerPanel(
     onOpenMasterFx: () -> Unit,
     onMasterGain: (Float) -> Unit,
     onClose: () -> Unit,
+    onUpdateMasterFx: ((DawMasterFx) -> DawMasterFx) -> Unit = {},
     nativeBadge: String = "",
     nativeXruns: Int = 0,
     nativeStatusFlow: StateFlow<NativeAudioStatus>? = null,
@@ -251,7 +252,38 @@ fun SlideUpMixerPanel(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("AUX REV", fontFamily = MonoFontFamily, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = AuxPurple)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("AUX REV", fontFamily = MonoFontFamily, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = AuxPurple)
+                    Text(
+                        text = if (masterFx.vocalBlendEnabled) "BLEND:${masterFx.vocalBlendPreset.label.take(3)}" else "RAW",
+                        fontFamily = MonoFontFamily,
+                        fontSize = 6.2.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (masterFx.vocalBlendEnabled) Color(0xFF7DD3FC) else Color(0xFF94A3B8),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(if (masterFx.vocalBlendEnabled) Color(0xFF0C4A6E) else Color(0xFF1F2937))
+                            .border(0.6.dp, if (masterFx.vocalBlendEnabled) Color(0xFF38BDF8) else Color(0xFF475569), RoundedCornerShape(3.dp))
+                            .clickable {
+                                onUpdateMasterFx { fx ->
+                                    if (!fx.vocalBlendEnabled) {
+                                        fx.copy(vocalBlendEnabled = true, vocalBlendPreset = com.example.audio.VocalBlendPreset.SILKY_BALLAD)
+                                    } else {
+                                        val entries = com.example.audio.VocalBlendPreset.entries
+                                        val nextIdx = (fx.vocalBlendPreset.ordinal + 1)
+                                        if (nextIdx >= entries.size) fx.copy(vocalBlendEnabled = false)
+                                        else fx.copy(vocalBlendPreset = entries[nextIdx])
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                            .testTag("slide_aux_rev_blend_pill")
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -315,7 +347,38 @@ fun SlideUpMixerPanel(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("AUX DLY", fontFamily = MonoFontFamily, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = AuxBlue)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("AUX DLY", fontFamily = MonoFontFamily, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = AuxBlue)
+                    Text(
+                        text = if (masterFx.vocalBlendEnabled) "BLEND:${masterFx.vocalBlendPreset.label.take(3)}" else "RAW",
+                        fontFamily = MonoFontFamily,
+                        fontSize = 6.2.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (masterFx.vocalBlendEnabled) Color(0xFF7DD3FC) else Color(0xFF94A3B8),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(if (masterFx.vocalBlendEnabled) Color(0xFF0C4A6E) else Color(0xFF1F2937))
+                            .border(0.6.dp, if (masterFx.vocalBlendEnabled) Color(0xFF38BDF8) else Color(0xFF475569), RoundedCornerShape(3.dp))
+                            .clickable {
+                                onUpdateMasterFx { fx ->
+                                    if (!fx.vocalBlendEnabled) {
+                                        fx.copy(vocalBlendEnabled = true, vocalBlendPreset = com.example.audio.VocalBlendPreset.SILKY_BALLAD)
+                                    } else {
+                                        val entries = com.example.audio.VocalBlendPreset.entries
+                                        val nextIdx = (fx.vocalBlendPreset.ordinal + 1)
+                                        if (nextIdx >= entries.size) fx.copy(vocalBlendEnabled = false)
+                                        else fx.copy(vocalBlendPreset = entries[nextIdx])
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                            .testTag("slide_aux_dly_blend_pill")
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

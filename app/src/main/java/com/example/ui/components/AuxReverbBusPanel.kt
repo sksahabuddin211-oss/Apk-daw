@@ -39,6 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.audio.DawMasterFx
 import com.example.audio.DawPluginType
 import com.example.audio.KobirV2Store
+import com.example.audio.VocalBlendPreset
 import com.example.ui.MultitrackDawController
 import com.example.ui.theme.MonoFontFamily
 import kotlin.math.roundToInt
@@ -235,6 +236,14 @@ fun AuxReverbBusPanel(
             }
         }
 
+        // Shared Vocal Blend Engine Strip (Abbey Road EQ • Auto De-Ess • Optical Duck • 3D M/S Pocket • BPM Pre-Delay)
+        VocalBlendControlBar(
+            daw = daw,
+            masterFx = masterFx,
+            duckGrDb = duckGrDb,
+            isReverbBus = true
+        )
+
         // Full editor body for selected custom plugin OR built-in VintageVerb
         Box(
             modifier = Modifier
@@ -261,5 +270,139 @@ fun AuxReverbBusPanel(
                 }
             }
         }
+    }
+}
+
+/**
+ * Reusable compact Vocal Blend Engine control strip shared by AUX REV and AUX DLY full editors.
+ */
+@Composable
+fun VocalBlendControlBar(
+    daw: MultitrackDawController,
+    masterFx: DawMasterFx,
+    duckGrDb: Float,
+    isReverbBus: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val active = masterFx.vocalBlendEnabled
+    val cyan = Color(0xFF38BDF8)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(34.dp)
+            .background(Color(0xFF10151E))
+            .border(0.6.dp, Color(0xFF263349))
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Text(
+            text = "VOCAL BLEND",
+            fontFamily = MonoFontFamily,
+            fontSize = 8.sp,
+            fontWeight = FontWeight.Black,
+            color = if (active) cyan else Color(0xFF64748B)
+        )
+
+        // ON/OFF toggle
+        BlendChip(
+            label = if (active) "ON" else "BYP",
+            selected = active,
+            activeColor = Color(0xFF0EA5E9),
+            testTag = if (isReverbBus) "rev_vocal_blend_toggle" else "dly_vocal_blend_toggle"
+        ) {
+            daw.setMasterFx { it.copy(vocalBlendEnabled = !it.vocalBlendEnabled) }
+        }
+
+        if (active) {
+            // Preset pills: BALLAD / RAP / WIDE
+            VocalBlendPreset.entries.forEach { preset ->
+                BlendChip(
+                    label = preset.label,
+                    selected = masterFx.vocalBlendPreset == preset,
+                    activeColor = Color(0xFF8B5CF6)
+                ) {
+                    daw.setMasterFx { it.copy(vocalBlendPreset = preset) }
+                }
+            }
+
+            // Blend % step pill
+            val pct = (masterFx.vocalBlendAmount * 100f).roundToInt()
+            BlendChip(
+                label = "AMT $pct%",
+                selected = true,
+                activeColor = Color(0xFF0284C7)
+            ) {
+                val next = when {
+                    masterFx.vocalBlendAmount < 0.45f -> 0.65f
+                    masterFx.vocalBlendAmount < 0.75f -> 0.85f
+                    masterFx.vocalBlendAmount < 0.95f -> 1.0f
+                    else -> 0.35f
+                }
+                daw.setMasterFx { it.copy(vocalBlendAmount = next) }
+            }
+
+            // Auto De-Essed Send toggle
+            BlendChip(
+                label = "DE-S",
+                selected = masterFx.vocalBlendDeEss,
+                activeColor = Color(0xFF10B981)
+            ) {
+                daw.setMasterFx { it.copy(vocalBlendDeEss = !it.vocalBlendDeEss) }
+            }
+
+            // 3D Mid/Side Pocket toggle
+            BlendChip(
+                label = "3D POCKET",
+                selected = masterFx.vocalBlend3dPocket,
+                activeColor = Color(0xFFF59E0B)
+            ) {
+                daw.setMasterFx { it.copy(vocalBlend3dPocket = !it.vocalBlend3dPocket) }
+            }
+
+            // BPM-Synced Pre-Delay (Reverb bus)
+            if (isReverbBus) {
+                BlendChip(
+                    label = "BPM PRE",
+                    selected = masterFx.vocalBlendTempoPreDelay,
+                    activeColor = Color(0xFFEC4899)
+                ) {
+                    daw.setMasterFx { it.copy(vocalBlendTempoPreDelay = !it.vocalBlendTempoPreDelay) }
+                }
+            }
+
+            Text(
+                text = "DUCK ${"%.1f".format(duckGrDb)}dB",
+                fontFamily = MonoFontFamily,
+                fontSize = 7.5.sp,
+                color = Color(0xFF7DD3FC)
+            )
+        }
+    }
+}
+
+@Composable
+private fun BlendChip(
+    label: String,
+    selected: Boolean,
+    activeColor: Color,
+    testTag: String? = null,
+    onClick: () -> Unit
+) {
+    val baseMod = Modifier
+        .clip(RoundedCornerShape(4.dp))
+        .background(if (selected) activeColor.copy(alpha = 0.24f) else Color(0xFF1C2330))
+        .border(0.8.dp, if (selected) activeColor else Color(0xFF334155), RoundedCornerShape(4.dp))
+        .clickable(onClick = onClick)
+        .padding(horizontal = 6.dp, vertical = 3.dp)
+    Box(modifier = if (testTag != null) baseMod.testTag(testTag) else baseMod) {
+        Text(
+            text = label,
+            fontFamily = MonoFontFamily,
+            fontSize = 7.2.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (selected) Color.White else Color(0xFF94A3B8)
+        )
     }
 }

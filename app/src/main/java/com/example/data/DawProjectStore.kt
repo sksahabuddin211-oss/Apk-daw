@@ -262,6 +262,12 @@ object DawProjectStore {
             put("delayDuckEnabled", masterFx.delayDuckEnabled)
             put("delayDuckDepthDb", masterFx.delayDuckDepthDb.toDouble())
             put("delayDuckReleaseMs", masterFx.delayDuckReleaseMs.toDouble())
+            put("vocalBlendEnabled", masterFx.vocalBlendEnabled)
+            put("vocalBlendAmount", masterFx.vocalBlendAmount.toDouble())
+            put("vocalBlendPreset", masterFx.vocalBlendPreset.name)
+            put("vocalBlendDeEss", masterFx.vocalBlendDeEss)
+            put("vocalBlend3dPocket", masterFx.vocalBlend3dPocket)
+            put("vocalBlendTempoPreDelay", masterFx.vocalBlendTempoPreDelay)
             put("masterPlugins", encodePlugins(masterFx.masterPlugins))
             put("auxReverbPlugins", encodePlugins(masterFx.auxReverbPlugins))
         })
@@ -436,6 +442,14 @@ object DawProjectStore {
                 delayDuckEnabled = mfObj.optBoolean("delayDuckEnabled", true),
                 delayDuckDepthDb = mfObj.optDouble("delayDuckDepthDb", 4.0).toFloat(),
                 delayDuckReleaseMs = mfObj.optDouble("delayDuckReleaseMs", 300.0).toFloat(),
+                vocalBlendEnabled = mfObj.optBoolean("vocalBlendEnabled", true),
+                vocalBlendAmount = mfObj.optDouble("vocalBlendAmount", 0.65).toFloat(),
+                vocalBlendPreset = runCatching {
+                    com.example.audio.VocalBlendPreset.valueOf(mfObj.optString("vocalBlendPreset", "SILKY_BALLAD"))
+                }.getOrDefault(com.example.audio.VocalBlendPreset.SILKY_BALLAD),
+                vocalBlendDeEss = mfObj.optBoolean("vocalBlendDeEss", true),
+                vocalBlend3dPocket = mfObj.optBoolean("vocalBlend3dPocket", true),
+                vocalBlendTempoPreDelay = mfObj.optBoolean("vocalBlendTempoPreDelay", true),
                 masterPlugins = decodePlugins(mfObj.optJSONArray("masterPlugins")),
                 auxReverbPlugins = decodePlugins(mfObj.optJSONArray("auxReverbPlugins"))
             )

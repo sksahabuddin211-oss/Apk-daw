@@ -584,6 +584,7 @@ fun AudioEditorScreen(
                     },
                     onMasterGain = { db -> daw.setMasterGainDb(db) },
                     onClose = { daw.setBottomPanel(DawBottomPanel.NONE) },
+                    onUpdateMasterFx = { fn -> daw.setMasterFx(fn) },
                     nativeStatusFlow = daw.engine.nativeStatus
                 )
             }

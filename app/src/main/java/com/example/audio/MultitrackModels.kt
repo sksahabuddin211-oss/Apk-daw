@@ -224,6 +224,13 @@ data class DawMasterFx(
     val delayDuckEnabled: Boolean = true,
     val delayDuckDepthDb: Float = 4.0f,
     val delayDuckReleaseMs: Float = 300f,
+    // Vocal Blend Engine (shared across existing AUX REV & AUX DLY buses)
+    val vocalBlendEnabled: Boolean = true,
+    val vocalBlendAmount: Float = 0.65f,
+    val vocalBlendPreset: VocalBlendPreset = VocalBlendPreset.SILKY_BALLAD,
+    val vocalBlendDeEss: Boolean = true,
+    val vocalBlend3dPocket: Boolean = true,
+    val vocalBlendTempoPreDelay: Boolean = true,
     // Custom Reverb Aux Bus plugin chain (empty = built-in VintageVerb; non-empty = ANY user plugins!)
     val auxReverbPlugins: List<DawFxPlugin> = emptyList()
 ) {

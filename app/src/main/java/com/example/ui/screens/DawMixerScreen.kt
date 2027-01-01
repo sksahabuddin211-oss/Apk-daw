@@ -287,10 +287,18 @@ fun DawMixerScreen(daw: MultitrackDawController) {
                 return@Column
             }
             AuxEditorSheet.DELAY -> {
-                KobirHDelayFace(
-                    pluginId = KobirV2Store.AUX_DELAY_PLUGIN_ID,
-                    modifier = Modifier.weight(1f).fillMaxWidth()
-                )
+                Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    com.example.ui.components.VocalBlendControlBar(
+                        daw = daw,
+                        masterFx = masterFx,
+                        duckGrDb = meters.auxDlyDuckDb,
+                        isReverbBus = false
+                    )
+                    KobirHDelayFace(
+                        pluginId = KobirV2Store.AUX_DELAY_PLUGIN_ID,
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    )
+                }
                 return@Column
             }
             AuxEditorSheet.NONE -> Unit
