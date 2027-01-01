@@ -693,6 +693,38 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
         private var revTailBlocks = 0
         private var dlyTailBlocks = 0
 
+        // Automatic Plugin Delay Compensation (PDC) — lazily allocated ONLY when latent plugin is active
+        private val maxPdcSamples = 2048
+        private val pdcBufL = HashMap<Int, FloatArray>(8)
+        private val pdcBufR = HashMap<Int, FloatArray>(8)
+        private val pdcWrite = HashMap<Int, Int>(8)
+        private val trackLatencyScratch = HashMap<Int, Int>(16)
+
+        private fun applyPdcDelay(trackId: Int, l: FloatArray, r: FloatArray, count: Int, delaySamples: Int) {
+            val d = delaySamples.coerceIn(0, maxPdcSamples - 1)
+            if (d <= 0) return
+            val ringL = pdcBufL.getOrPut(trackId) { FloatArray(maxPdcSamples) }
+            val ringR = pdcBufR.getOrPut(trackId) { FloatArray(maxPdcSamples) }
+            var w = pdcWrite[trackId] ?: 0
+            val mask = maxPdcSamples - 1
+            for (i in 0 until count) {
+                ringL[w] = l[i]
+                ringR[w] = r[i]
+                val rd = (w - d) and mask
+                l[i] = ringL[rd]
+                r[i] = ringR[rd]
+                w = (w + 1) and mask
+            }
+            pdcWrite[trackId] = w
+        }
+
+        private inline fun fastTanhF(x: Float): Float {
+            if (x > 3f) return 1f
+            if (x < -3f) return -1f
+            val x2 = x * x
+            return x * (27f + x2) / (27f + 9f * x2)
+        }
+
         init {
             if (isLive) {
                 KobirV2Store.liveVintageVerb[KobirV2Store.AUX_REVERB_PLUGIN_ID] = auxVintageVerb
@@ -716,6 +748,10 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
             masterFxChain.release()
             auxVintageVerb.release()
             auxHDelay.release()
+            pdcBufL.clear()
+            pdcBufR.clear()
+            pdcWrite.clear()
+            trackLatencyScratch.clear()
         }
 
         private val scratchL = FloatArray(2048)
@@ -782,6 +818,25 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
             for (i in 0 until tracks.size) if (tracks[i].solo) { anySolo = true; break }
             var anyBusSolo = false
             for (i in 0 until activeBusCount) if (buses[i].solo) { anyBusSolo = true; break }
+
+            // Compute automatic PDC target latency across audible tracks (zero cost when no latent plugin is active)
+            var maxTrackLatency = 0
+            trackLatencyScratch.clear()
+            for (i in 0 until tracks.size) {
+                val tr = tracks[i]
+                val aud = !tr.muted && tr.id !in mutedOverrideIds && (!anySolo || tr.solo)
+                if (!aud || tr.fxPlugins.isEmpty()) continue
+                val chain = trackFxChains[tr.id]
+                val lat = chain?.latencySamples(tr.fxPlugins) ?: run {
+                    var l = 0
+                    for (p in tr.fxPlugins) if (p.enabled && p.mix > 0.001f && p.type == DawPluginType.KOBIR_CLARITY_AI) l += 256
+                    l
+                }
+                if (lat > 0) {
+                    trackLatencyScratch[tr.id] = lat
+                    if (lat > maxTrackLatency) maxTrackLatency = lat
+                }
+            }
 
             for (t in tracks) {
                 val audible = !t.muted && t.id !in mutedOverrideIds && (!anySolo || t.solo)
@@ -856,19 +911,30 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                     }
                 }
 
-                // Run full per-track insert FX chain (13 studio plugins)
-                val fxChain = trackFxChains.getOrPut(t.id) { TrackPluginChainState(sr) }
-                fxChain.processBlock(
-                    left = scratchL,
-                    right = scratchR,
-                    count = n,
-                    plugins = t.fxPlugins,
-                    legacyEq = t.fx,
-                    bpm = bpm
-                )
-                trackGrDb[t.id] = fxChain.lastGainReductionDb
-                pluginGrDb.putAll(fxChain.lastPluginGrDb)
-                pluginOutDb.putAll(fxChain.lastPluginOutDb)
+                // Run full per-track insert FX chain (skip completely when no plugins/legacy EQ exist)
+                if (t.fxPlugins.isNotEmpty() || t.fx.eqEnabled) {
+                    val fxChain = trackFxChains.getOrPut(t.id) { TrackPluginChainState(sr) }
+                    fxChain.processBlock(
+                        left = scratchL,
+                        right = scratchR,
+                        count = n,
+                        plugins = t.fxPlugins,
+                        legacyEq = t.fx,
+                        bpm = bpm
+                    )
+                    trackGrDb[t.id] = fxChain.lastGainReductionDb
+                    pluginGrDb.putAll(fxChain.lastPluginGrDb)
+                    pluginOutDb.putAll(fxChain.lastPluginOutDb)
+                } else {
+                    trackGrDb[t.id] = 0f
+                }
+
+                // Apply automatic Plugin Delay Compensation (PDC) so all tracks stay phase-aligned
+                if (maxTrackLatency > 0) {
+                    val myLat = trackLatencyScratch[t.id] ?: 0
+                    val comp = maxTrackLatency - myLat
+                    if (comp > 0) applyPdcDelay(t.id, scratchL, scratchR, n, comp)
+                }
 
                 var tPeakL = 0f
                 var tPeakR = 0f
@@ -887,10 +953,24 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                         sendCount++
                     }
                 }
+                // 16-sample sub-block linear automation gain interpolation (eliminates per-sample pow!)
+                var autoCur = 1f
+                var autoStep = 0f
+                if (hasAuto) {
+                    val startMsA = (startFrame * 1000f) / sr
+                    autoCur = DspEngine.dbToLinear(evalAutomationDb(t.automationPoints, startMsA, sr))
+                }
                 for (i in 0 until n) {
                     val autoG = if (hasAuto) {
-                        val posMs = ((startFrame + i) * 1000f) / sr
-                        DspEngine.dbToLinear(evalAutomationDb(t.automationPoints, posMs, sr))
+                        if ((i and 15) == 0) {
+                            val endIdx = min(i + 16, n)
+                            val nextMsA = ((startFrame + endIdx) * 1000f) / sr
+                            val autoTarget = DspEngine.dbToLinear(evalAutomationDb(t.automationPoints, nextMsA, sr))
+                            autoStep = (autoTarget - autoCur) / max(1, endIdx - i).toFloat()
+                        }
+                        val g = autoCur
+                        autoCur += autoStep
+                        g
                     } else 1f
                     val preL = scratchL[i]
                     val preR = scratchR[i]
@@ -1084,8 +1164,8 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                 if (!l.isFinite()) l = 0f
                 if (!r.isFinite()) r = 0f
                 // Gentle analog soft-knee before limiter keeps hot mixes warm instead of crackling
-                if (abs(l) > 0.85f) l = kotlin.math.tanh(l * 0.9f) / 0.9f
-                if (abs(r) > 0.85f) r = kotlin.math.tanh(r * 0.9f) / 0.9f
+                if (abs(l) > 0.85f) l = fastTanhF(l * 0.9f) / 0.9f
+                if (abs(r) > 0.85f) r = fastTanhF(r * 0.9f) / 0.9f
                 val peak = max(abs(l), abs(r))
                 val des = if (peak > ceil) ceil / peak else 1f
                 limiterGain = if (des < limiterGain) {
@@ -1098,8 +1178,8 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                 r *= limiterGain
                 // Soft ceiling safety guard (skip when native C++ AAudio safety limiter runs downstream)
                 if (!skipFinalSafetyClip) {
-                    if (abs(l) > ceil) l = kotlin.math.tanh(l / ceil) * ceil
-                    if (abs(r) > ceil) r = kotlin.math.tanh(r / ceil) * ceil
+                    if (abs(l) > ceil) l = fastTanhF(l / ceil) * ceil
+                    if (abs(r) > ceil) r = fastTanhF(r / ceil) * ceil
                 }
                 out[i * 2] = l
                 out[i * 2 + 1] = r

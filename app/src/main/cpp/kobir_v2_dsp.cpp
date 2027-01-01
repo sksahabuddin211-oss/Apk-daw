@@ -463,7 +463,7 @@ float TubeCl1bDsp::processBlock(float* l, float* r, int count,
     const double relS_c = std::exp(-1.0 / (relS * sr_));
     const double smC = std::exp(-1.0 / (0.0022 * sr_));
     const double slope = 1.0 - 1.0 / safeRatio;
-    constexpr double kneeDb = 7.5, halfKnee = 3.75, invTwoKnee = 1.0 / 15.0;
+    constexpr double halfKnee = 3.75, invTwoKnee = 1.0 / 15.0;
 
     float inPk = 0.0f, outPk = 0.0f;
     double worstGr = 0.0;

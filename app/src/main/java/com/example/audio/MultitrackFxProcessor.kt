@@ -103,6 +103,18 @@ class TrackPluginChainState(private val sr: Float) {
         lastGainReductionDb = worstGr
     }
 
+    fun latencySamples(plugins: List<DawFxPlugin>): Int {
+        var total = 0
+        for (i in 0 until plugins.size) {
+            val p = plugins[i]
+            if (!p.enabled || p.mix <= 0.001f) continue
+            if (p.type == DawPluginType.KOBIR_CLARITY_AI) {
+                total += 256
+            }
+        }
+        return total
+    }
+
     fun release() {
         for (slot in slotStates.values) {
             slot.release()

@@ -116,10 +116,14 @@ private:
     ExtBiquad apL_[6], apR_[6];
     double apLastL_ = 0.0, apLastR_ = 0.0;
 
+    // 2x oversampled saturation memory (eliminates harmonic aliasing on analog plugins)
+    double satPrevL_ = 0.0, satPrevR_ = 0.0;
+
     // Cached parameter values so biquad trig only recomputes when user turns a knob
     float lastP_[8]{-999.0f,-999.0f,-999.0f,-999.0f,-999.0f,-999.0f,-999.0f,-999.0f};
     int lastMode_ = -1;
     bool lastF0_ = false, lastF1_ = false;
+    bool paramsSettled_ = false;
 
     // Delay buffers (allocated ONLY for time-based plugins: Doubler, Chorus, Flanger, Tape wow)
     std::vector<float> dBufL_, dBufR_;
