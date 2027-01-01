@@ -71,6 +71,8 @@ fun slideUpPluginAccent(type: DawPluginType): Color = when (type) {
     DawPluginType.KOBIR_FRESH_AIR -> Color(0xFF2DD4BF)
     DawPluginType.KOBIR_VINTAGE_VERB -> Color(0xFFC084FC)
     DawPluginType.KOBIR_H_DELAY -> Color(0xFF60A5FA)
+    DawPluginType.KOBIR_CLA_2A -> Color(0xFFEF4444)
+    DawPluginType.KOBIR_PRO_C2 -> Color(0xFF00E676)
     DawPluginType.KOBIR_MASTER_LEVEL -> Color(0xFF4ADE80)
     else -> Color(KobirProRackCatalog.specFor(type)?.theme?.accentArgb ?: 0xFF38BDF8L)
 }

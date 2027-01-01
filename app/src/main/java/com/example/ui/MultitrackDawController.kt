@@ -791,28 +791,32 @@ class MultitrackDawController(
             VocalChainPreset.CLEAN_VOCAL -> listOf(
                 DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_CLARITY_AI, slotIndex = 0),
                 DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_PRO_Q, slotIndex = 1),
-                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_PRO_DS, slotIndex = 2)
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_PRO_DS, slotIndex = 2),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_CLA_2A, slotIndex = 3)
             )
             VocalChainPreset.STUDIO_LEAD -> listOf(
                 DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_CLARITY_AI, slotIndex = 0),
                 DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_PRO_Q, slotIndex = 1),
                 DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_PRO_DS, slotIndex = 2),
-                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_FRESH_AIR, slotIndex = 3),
-                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_VINTAGE_VERB, slotIndex = 4),
-                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_H_DELAY, slotIndex = 5)
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_CLA_2A, slotIndex = 3),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_FRESH_AIR, slotIndex = 4),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_VINTAGE_VERB, slotIndex = 5),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_H_DELAY, slotIndex = 6)
             )
             VocalChainPreset.BROADCAST -> listOf(
                 DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_CLARITY_AI, slotIndex = 0),
                 DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_PRO_Q, slotIndex = 1),
                 DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_PRO_DS, slotIndex = 2),
-                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_MASTER_LEVEL, slotIndex = 3)
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_CLA_2A, slotIndex = 3),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_MASTER_LEVEL, slotIndex = 4)
             )
             VocalChainPreset.AUDIO_STORY -> listOf(
                 DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_CLARITY_AI, slotIndex = 0),
                 DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_PRO_Q, slotIndex = 1),
                 DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_PRO_DS, slotIndex = 2),
-                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_VINTAGE_VERB, slotIndex = 3),
-                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_H_DELAY, slotIndex = 4)
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_CLA_2A, slotIndex = 3),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_VINTAGE_VERB, slotIndex = 4),
+                DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_H_DELAY, slotIndex = 5)
             )
             VocalChainPreset.MASTER_BUS -> listOf(
                 DawFxPlugin(nextPluginId++, DawPluginType.KOBIR_PRO_Q, slotIndex = 0),

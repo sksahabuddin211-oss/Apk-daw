@@ -148,6 +148,8 @@ private class PluginSlotState(val type: DawPluginType, sr: Float) {
     private val freshAirEngine = if (type == DawPluginType.KOBIR_FRESH_AIR) KobirFreshAirEngine(srD) else null
     private val vintageVerbEngine = if (type == DawPluginType.KOBIR_VINTAGE_VERB) KobirVintageVerbEngine(srD) else null
     private val hDelayEngine = if (type == DawPluginType.KOBIR_H_DELAY) KobirHDelayEngine(srD) else null
+    private val cla2aEngine = if (type == DawPluginType.KOBIR_CLA_2A) KobirCla2aEngine(srD) else null
+    private val proC2Engine = if (type == DawPluginType.KOBIR_PRO_C2) KobirProC2Engine(srD) else null
     private val masterLevelEngine = if (type == DawPluginType.KOBIR_MASTER_LEVEL) KobirMasterLevelEngine(srD) else null
     private val proRackEngine = KobirProRackCatalog.specFor(type)?.let { KobirProRackEngine(it.kind, srD) }
 
@@ -158,6 +160,8 @@ private class PluginSlotState(val type: DawPluginType, sr: Float) {
         freshAirEngine?.release()
         vintageVerbEngine?.release()
         hDelayEngine?.release()
+        cla2aEngine?.release()
+        proC2Engine?.release()
         masterLevelEngine?.release()
         proRackEngine?.release()
     }
@@ -246,6 +250,18 @@ private class PluginSlotState(val type: DawPluginType, sr: Float) {
                 KobirV2Store.liveHDelay[pluginId] = eng
                 eng.processBlock(left, right, count, KobirV2Store.hDelay.current(pluginId), bpm)
                 0f
+            }
+            DawPluginType.KOBIR_CLA_2A -> {
+                val eng = cla2aEngine ?: return 0f
+                eng.setSampleRate(d)
+                KobirCla2aStore.liveEngines[pluginId] = eng
+                eng.processBlock(left, right, count, KobirCla2aStore.current(pluginId))
+            }
+            DawPluginType.KOBIR_PRO_C2 -> {
+                val eng = proC2Engine ?: return 0f
+                eng.setSampleRate(d)
+                ProC2Store.liveEngines[pluginId] = eng
+                eng.processBlock(left, right, count, ProC2Store.current(pluginId))
             }
             DawPluginType.KOBIR_MASTER_LEVEL -> {
                 val eng = masterLevelEngine ?: return 0f

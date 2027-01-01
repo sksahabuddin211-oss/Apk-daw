@@ -55,6 +55,8 @@ import com.example.ui.components.AePluginPickerDialog
 import com.example.ui.components.DawExportDialog
 import com.example.ui.components.DualLedLadderMeter
 import com.example.ui.components.KobirClarityAiFace
+import com.example.ui.components.KobirCla2aFace
+import com.example.ui.components.KobirProC2Face
 import com.example.ui.components.KobirFreshAirFace
 import com.example.ui.components.KobirHDelayFace
 import com.example.ui.components.KobirMasterLevelFace
@@ -161,6 +163,8 @@ fun DawMasteringScreen(daw: MultitrackDawController) {
                     DawPluginType.KOBIR_FRESH_AIR -> KobirFreshAirFace(pluginId = focusedPlugin.id)
                     DawPluginType.KOBIR_VINTAGE_VERB -> KobirVintageVerbFace(pluginId = focusedPlugin.id)
                     DawPluginType.KOBIR_H_DELAY -> KobirHDelayFace(pluginId = focusedPlugin.id)
+                    DawPluginType.KOBIR_CLA_2A -> KobirCla2aFace(pluginId = focusedPlugin.id)
+                    DawPluginType.KOBIR_PRO_C2 -> KobirProC2Face(pluginId = focusedPlugin.id)
                     DawPluginType.KOBIR_MASTER_LEVEL -> KobirMasterLevelFace(pluginId = focusedPlugin.id)
                     else -> KobirProRackFace(pluginId = focusedPlugin.id, pluginType = focusedPlugin.type)
                 }

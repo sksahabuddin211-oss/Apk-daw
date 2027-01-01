@@ -171,6 +171,8 @@ fun DawFullscreenPluginOverlay(
                 DawPluginType.KOBIR_FRESH_AIR -> KobirFreshAirFace(pluginId = activePluginId)
                 DawPluginType.KOBIR_VINTAGE_VERB -> KobirVintageVerbFace(pluginId = activePluginId)
                 DawPluginType.KOBIR_H_DELAY -> KobirHDelayFace(pluginId = activePluginId)
+                DawPluginType.KOBIR_CLA_2A -> KobirCla2aFace(pluginId = activePluginId)
+                DawPluginType.KOBIR_PRO_C2 -> KobirProC2Face(pluginId = activePluginId)
                 DawPluginType.KOBIR_MASTER_LEVEL -> KobirMasterLevelFace(pluginId = activePluginId)
                 else -> KobirProRackFace(pluginId = activePluginId, pluginType = activeType)
             }

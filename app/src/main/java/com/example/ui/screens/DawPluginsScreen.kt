@@ -65,6 +65,8 @@ import com.example.ui.MultitrackDawController
 import com.example.ui.components.AePluginPickerDialog
 import com.example.ui.components.CompactPill
 import com.example.ui.components.KobirClarityAiFace
+import com.example.ui.components.KobirCla2aFace
+import com.example.ui.components.KobirProC2Face
 import com.example.ui.components.KobirFreshAirFace
 import com.example.ui.components.KobirHDelayFace
 import com.example.ui.components.KobirMasterLevelFace
@@ -90,6 +92,8 @@ private fun vocalPluginAccent(type: DawPluginType): Color = when (type) {
     DawPluginType.KOBIR_FRESH_AIR -> Color(0xFF2DD4BF)
     DawPluginType.KOBIR_VINTAGE_VERB -> Color(0xFFF97316)
     DawPluginType.KOBIR_H_DELAY -> Color(0xFFFACC15)
+    DawPluginType.KOBIR_CLA_2A -> Color(0xFFEF4444)
+    DawPluginType.KOBIR_PRO_C2 -> Color(0xFF00E676)
     DawPluginType.KOBIR_MASTER_LEVEL -> Color(0xFF4ADE80)
     else -> Color(KobirProRackCatalog.specFor(type)?.theme?.accentArgb ?: 0xFF38BDF8L)
 }
@@ -304,6 +308,8 @@ fun DawPluginsScreen(daw: MultitrackDawController) {
                         DawPluginType.KOBIR_FRESH_AIR -> KobirFreshAirFace(pluginId = focusedPlugin.id)
                         DawPluginType.KOBIR_VINTAGE_VERB -> KobirVintageVerbFace(pluginId = focusedPlugin.id)
                         DawPluginType.KOBIR_H_DELAY -> KobirHDelayFace(pluginId = focusedPlugin.id)
+                        DawPluginType.KOBIR_CLA_2A -> KobirCla2aFace(pluginId = focusedPlugin.id)
+                        DawPluginType.KOBIR_PRO_C2 -> KobirProC2Face(pluginId = focusedPlugin.id)
                         DawPluginType.KOBIR_MASTER_LEVEL -> KobirMasterLevelFace(pluginId = focusedPlugin.id)
                         else -> KobirProRackFace(pluginId = focusedPlugin.id, pluginType = focusedPlugin.type)
                     }

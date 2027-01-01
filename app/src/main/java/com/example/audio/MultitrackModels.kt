@@ -73,6 +73,8 @@ enum class DawPluginType(
     KOBIR_FRESH_AIR("Kobir Fresh Air ⭐", "FreshAir⭐", "Dynamic Air Enhancer", PluginCategory.ENHANCER, true),
     KOBIR_VINTAGE_VERB("Kobir VintageVerb ⭐", "V-Verb⭐", "22-Algo FDN Reverb", PluginCategory.SPACE, true),
     KOBIR_H_DELAY("Kobir H-Delay ⭐", "H-Delay⭐", "Hybrid Analog Delay", PluginCategory.SPACE, true),
+    KOBIR_CLA_2A("Kobir CLA-2A ⭐", "CLA-2A⭐", "Optical Tube Leveller", PluginCategory.DYNAMICS, true),
+    KOBIR_PRO_C2("Kobir Pro-C 2 ⭐", "Pro-C2⭐", "Pro Compressor & Limiter", PluginCategory.DYNAMICS, true),
     KOBIR_MASTER_LEVEL("Kobir MasterLevel", "MstrLvl", "LUFS True-Peak Lim", PluginCategory.MASTERING, true),
     KOBIR_NOISE_GATE("Kobir Gate-X", "Gate-X", "Vocal Gate/Exp", PluginCategory.RESTORATION, true),
     KOBIR_VOCAL_DOUBLER("Kobir Doubler", "Doubler", "Stereo Vocal Wide", PluginCategory.SPACE, true),
