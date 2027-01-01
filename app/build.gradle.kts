@@ -27,6 +27,7 @@ android {
     externalNativeBuild {
       cmake {
         cppFlags += listOf("-std=c++17", "-O3", "-ffast-math")
+        arguments += listOf("-DANDROID_STL=c++_shared")
       }
     }
   }
@@ -78,6 +79,7 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+    prefab = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {
@@ -142,6 +144,7 @@ dependencies {
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   // implementation(libs.play.services.location)
+  implementation(libs.google.oboe)
   implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

@@ -1,4 +1,5 @@
 #include <jni.h>
+#include <algorithm>
 #include "kobir_proq_dsp.h"
 
 using kobir::BandParams;
@@ -6,6 +7,12 @@ using kobir::ChannelPlacement;
 using kobir::FilterType;
 using kobir::KobirProQProcessor;
 using kobir::ProQMode;
+
+namespace {
+constexpr jint kMaxProQScratch = 2048;
+thread_local jfloat tProQL[kMaxProQScratch];
+thread_local jfloat tProQR[kMaxProQScratch];
+}
 
 extern "C" {
 
@@ -17,6 +24,12 @@ Java_com_example_audio_KobirProQNativeBridge_nativeCreate(JNIEnv*, jobject, jdou
 JNIEXPORT void JNICALL
 Java_com_example_audio_KobirProQNativeBridge_nativeDestroy(JNIEnv*, jobject, jlong handle) {
     delete reinterpret_cast<KobirProQProcessor*>(handle);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_audio_KobirProQNativeBridge_nativeSetSampleRate(JNIEnv*, jobject, jlong handle, jdouble sr) {
+    auto* p = reinterpret_cast<KobirProQProcessor*>(handle);
+    if (p) p->setSampleRate(sr);
 }
 
 JNIEXPORT void JNICALL
@@ -72,17 +85,40 @@ Java_com_example_audio_KobirProQNativeBridge_nativeSetBand(
     p->setBand(idx, bp);
 }
 
-JNIEXPORT void JNICALL
+JNIEXPORT jfloat JNICALL
 Java_com_example_audio_KobirProQNativeBridge_nativeProcessBlock(
-    JNIEnv* env, jobject, jlong handle, jfloatArray leftArr, jfloatArray rightArr, jint frames
+    JNIEnv* env, jobject, jlong handle, jfloatArray leftArr, jfloatArray rightArr, jint frames, jfloatArray outDynDeltas
 ) {
     auto* p = reinterpret_cast<KobirProQProcessor*>(handle);
-    if (!p || !leftArr || !rightArr || frames <= 0) return;
-    jfloat* l = env->GetFloatArrayElements(leftArr, nullptr);
-    jfloat* r = env->GetFloatArrayElements(rightArr, nullptr);
-    p->processBlock(l, r, frames);
-    env->ReleaseFloatArrayElements(leftArr, l, 0);
-    env->ReleaseFloatArrayElements(rightArr, r, 0);
+    if (!p || !leftArr || !rightArr || frames <= 0) return 0.0f;
+
+    jint remaining = frames;
+    jint offset = 0;
+    while (remaining > 0) {
+        const jint chunk = std::min(remaining, kMaxProQScratch);
+        env->GetFloatArrayRegion(leftArr, offset, chunk, tProQL);
+        env->GetFloatArrayRegion(rightArr, offset, chunk, tProQR);
+        p->processBlock(tProQL, tProQR, chunk);
+        env->SetFloatArrayRegion(leftArr, offset, chunk, tProQL);
+        env->SetFloatArrayRegion(rightArr, offset, chunk, tProQR);
+        offset += chunk;
+        remaining -= chunk;
+    }
+
+    if (outDynDeltas && env->GetArrayLength(outDynDeltas) >= kobir::kProQMaxBands) {
+        jfloat deltas[kobir::kProQMaxBands];
+        for (int i = 0; i < kobir::kProQMaxBands; ++i) {
+            deltas[i] = static_cast<jfloat>(p->bandGainDeltaDb(i));
+        }
+        env->SetFloatArrayRegion(outDynDeltas, 0, kobir::kProQMaxBands, deltas);
+    }
+    return static_cast<jfloat>(p->worstDynGrDb());
+}
+
+JNIEXPORT jfloat JNICALL
+Java_com_example_audio_KobirProQNativeBridge_nativeGetStereoWidth(JNIEnv*, jobject, jlong handle) {
+    auto* p = reinterpret_cast<KobirProQProcessor*>(handle);
+    return p ? static_cast<jfloat>(p->stereoWidth()) : 1.0f;
 }
 
 } // extern "C"

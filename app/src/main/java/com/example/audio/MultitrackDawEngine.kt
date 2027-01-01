@@ -619,23 +619,27 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
             val out = FloatArray(totalFrames * 2)
             val block = FloatArray(1024 * 2)
             val state = MultitrackMixerState(targetSampleRate.toFloat())
-            var frame = 0
-            while (frame < totalFrames) {
-                val count = min(1024, totalFrames - frame)
-                state.processBlock(
-                    tracks = tracks,
-                    buses = buses,
-                    mutedOverrideIds = emptySet(),
-                    startFrame = frame.toLong(),
-                    frameCount = count,
-                    masterGainDb = masterGainDb,
-                    masterFx = masterFx,
-                    bpm = bpm,
-                    metronomeOn = false,
-                    out = block
-                )
-                System.arraycopy(block, 0, out, frame * 2, count * 2)
-                frame += count
+            try {
+                var frame = 0
+                while (frame < totalFrames) {
+                    val count = min(1024, totalFrames - frame)
+                    state.processBlock(
+                        tracks = tracks,
+                        buses = buses,
+                        mutedOverrideIds = emptySet(),
+                        startFrame = frame.toLong(),
+                        frameCount = count,
+                        masterGainDb = masterGainDb,
+                        masterFx = masterFx,
+                        bpm = bpm,
+                        metronomeOn = false,
+                        out = block
+                    )
+                    System.arraycopy(block, 0, out, frame * 2, count * 2)
+                    frame += count
+                }
+            } finally {
+                state.releaseLiveRefs()
             }
             return WavData(out, targetSampleRate, channels = 2, sourceBitDepth = 24)
         }
@@ -705,6 +709,13 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                     KobirV2Store.liveHDelay.remove(KobirV2Store.AUX_DELAY_PLUGIN_ID)
                 }
             }
+            for (chain in trackFxChains.values) chain.release()
+            trackFxChains.clear()
+            for (chain in busFxChains.values) chain.release()
+            busFxChains.clear()
+            masterFxChain.release()
+            auxVintageVerb.release()
+            auxHDelay.release()
         }
 
         private val scratchL = FloatArray(2048)

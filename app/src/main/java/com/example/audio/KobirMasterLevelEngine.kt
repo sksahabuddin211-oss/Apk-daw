@@ -61,6 +61,19 @@ class KobirMasterLevelEngine(private var sr: Double = 48000.0) {
     @Volatile var latencyMs: Float = 5.9f
     @Volatile var autoGainComputedDb: Float = 0f
 
+    private var nativeHandle: Long = if (KobirV2NativeBridge.isNativeAvailable) {
+        runCatching { KobirV2NativeBridge.createMasterLevel(sr) }.getOrDefault(0L)
+    } else 0L
+    private val nativeTel = FloatArray(6)
+
+    fun release() {
+        val h = nativeHandle
+        if (h != 0L) {
+            nativeHandle = 0L
+            runCatching { KobirV2NativeBridge.destroyMasterLevel(h) }
+        }
+    }
+
     init {
         setupKWeighting()
     }
@@ -68,6 +81,7 @@ class KobirMasterLevelEngine(private var sr: Double = 48000.0) {
     fun setSampleRate(sampleRate: Double) {
         if (abs(sampleRate - sr) < 1.0) return
         sr = sampleRate.coerceIn(22050.0, 192000.0)
+        if (nativeHandle != 0L) KobirV2NativeBridge.setSrMasterLevel(nativeHandle, sr)
         laSamples = ((sr * 0.0059).toInt()).coerceAtLeast(16)
         laL = FloatArray(laSamples)
         laR = FloatArray(laSamples)
@@ -85,6 +99,7 @@ class KobirMasterLevelEngine(private var sr: Double = 48000.0) {
     }
 
     fun resetMeasurements() {
+        if (nativeHandle != 0L) KobirV2NativeBridge.resetMasterLevel(nativeHandle)
         blockAccum = 0.0
         blockCounter = 0
         blockHistory.fill(0.0)
@@ -157,6 +172,28 @@ class KobirMasterLevelEngine(private var sr: Double = 48000.0) {
     }
 
     fun processBlock(l: FloatArray, r: FloatArray, count: Int, state: MasterLevelState): Float {
+        val h = nativeHandle
+        if (h != 0L) {
+            val ditherBits = when (state.dither) {
+                MasterDitherMode.OFF -> 0
+                MasterDitherMode.BIT_16 -> 16
+                MasterDitherMode.BIT_24 -> 24
+            }
+            val grDb = KobirV2NativeBridge.processMasterLevel(
+                h, l, r, count,
+                state.inputTrimDb, state.gainAppliedDb, state.ceilingDbtp,
+                state.edgeRoundingPct, ditherBits, state.quality.oversample,
+                state.extendedMomentary, state.bypass, nativeTel
+            )
+            vuLeftDb = nativeTel[0]
+            vuRightDb = nativeTel[1]
+            momentaryLufs = nativeTel[2]
+            shortTermLufs = nativeTel[3]
+            integratedLufs = nativeTel[4]
+            outputPeakDbtp = nativeTel[5]
+            gainReductionDb = grDb
+            return grDb
+        }
         val targetBypass = if (state.bypass) 0.0 else 1.0
         if (targetBypass == 0.0 && smoothBypass < 0.001) {
             smoothBypass = 0.0

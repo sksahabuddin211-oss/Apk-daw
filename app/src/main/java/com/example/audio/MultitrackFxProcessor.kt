@@ -89,20 +89,33 @@ class TrackPluginChainState(private val sr: Float) {
             lastPluginOutDb[plugin.id] = (20f * log10(max(outPk, 1e-4f))).coerceIn(-60f, 3f)
         }
 
-        // Safely release removed plugin states so memory stays tiny
+        // Safely release removed plugin states so native DSP memory stays tiny and leak-free
         if (slotStates.size > activeIdScratch.size) {
             val it = slotStates.entries.iterator()
             while (it.hasNext()) {
                 val e = it.next()
-                if (e.key !in activeIdScratch) it.remove()
+                if (e.key !in activeIdScratch) {
+                    e.value.release()
+                    it.remove()
+                }
             }
         }
         lastGainReductionDb = worstGr
     }
 
+    fun release() {
+        for (slot in slotStates.values) {
+            slot.release()
+        }
+        slotStates.clear()
+        lastPluginGrDb.clear()
+        lastPluginOutDb.clear()
+    }
+
     private fun getSlotState(id: Int, type: DawPluginType): PluginSlotState {
         val existing = slotStates[id]
         if (existing != null && existing.type == type) return existing
+        existing?.release()
         val created = PluginSlotState(type, sr)
         slotStates[id] = created
         return created
@@ -125,6 +138,17 @@ private class PluginSlotState(val type: DawPluginType, sr: Float) {
     private val vintageVerbEngine = if (type == DawPluginType.KOBIR_VINTAGE_VERB) KobirVintageVerbEngine(srD) else null
     private val hDelayEngine = if (type == DawPluginType.KOBIR_H_DELAY) KobirHDelayEngine(srD) else null
     private val masterLevelEngine = if (type == DawPluginType.KOBIR_MASTER_LEVEL) KobirMasterLevelEngine(srD) else null
+
+    fun release() {
+        proQEngine?.release()
+        proDsEngine?.release()
+        clarityEngine?.release()
+        cl1bEngine?.release()
+        freshAirEngine?.release()
+        vintageVerbEngine?.release()
+        hDelayEngine?.release()
+        masterLevelEngine?.release()
+    }
 
     fun processWithCrossfade(
         left: FloatArray,

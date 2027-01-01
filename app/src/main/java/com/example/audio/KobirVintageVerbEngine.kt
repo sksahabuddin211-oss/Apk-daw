@@ -65,6 +65,18 @@ class KobirVintageVerbEngine(private var sr: Double = 48000.0) {
     private val highCutL = DoubleBiquad(); private val highCutR = DoubleBiquad()
     private var lastLc = -1.0; private var lastHc = -1.0
 
+    private var nativeHandle: Long = if (KobirV2NativeBridge.isNativeAvailable) {
+        runCatching { KobirV2NativeBridge.createVintageVerb(sr) }.getOrDefault(0L)
+    } else 0L
+
+    fun release() {
+        val h = nativeHandle
+        if (h != 0L) {
+            nativeHandle = 0L
+            runCatching { KobirV2NativeBridge.destroyVintageVerb(h) }
+        }
+    }
+
     init {
         allocateBuffers()
     }
@@ -72,6 +84,7 @@ class KobirVintageVerbEngine(private var sr: Double = 48000.0) {
     fun setSampleRate(sampleRate: Double) {
         if (abs(sampleRate - sr) < 1.0) return
         sr = sampleRate.coerceIn(22050.0, 192000.0)
+        if (nativeHandle != 0L) KobirV2NativeBridge.setSrVintageVerb(nativeHandle, sr)
         allocateBuffers()
         lastLc = -1.0; lastHc = -1.0
     }
@@ -112,6 +125,24 @@ class KobirVintageVerbEngine(private var sr: Double = 48000.0) {
     }
 
     fun processBlock(l: FloatArray, r: FloatArray, count: Int, state: VintageVerbState) {
+        val h = nativeHandle
+        if (h != 0L) {
+            val algo = state.algo
+            val color = state.color
+            KobirV2NativeBridge.processVintageVerb(
+                h, l, r, count,
+                state.mix, state.preDelayMs, state.decaySec, state.sizePct,
+                state.attackPct, state.earlyDiffPct, state.lateDiffPct,
+                state.modRateHz, state.modDepthPct, state.highFreqHz, state.highShelfDb,
+                state.bassFreqHz, state.bassMult, state.lowCutHz, state.highCutHz,
+                state.preEq, state.stereoWidthPct, color.ordinal, color.bwHz,
+                algo.sizeScale, algo.modScale, algo.dampBias, algo.chaos, algo.earlyMix,
+                algo == VintageVerbAlgo.NONLINEAR,
+                algo == VintageVerbAlgo.DIRTY_HALL || algo == VintageVerbAlgo.DIRTY_PLATE,
+                state.bypass
+            )
+            return
+        }
         val targetBypass = if (state.bypass || state.mix <= 0.01f) 0.0 else 1.0
         if (targetBypass == 0.0 && smoothBypass < 0.001) {
             smoothBypass = 0.0

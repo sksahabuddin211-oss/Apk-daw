@@ -66,7 +66,16 @@ void KobirProQProcessor::setBand(int index, const BandParams& params) noexcept {
     bands_[index].q = clampd(params.q, 0.025, 40.0);
     bands_[index].slopeDbOct = std::max(6, std::min(96, params.slopeDbOct));
     updateBandCoeffs(index, dynDeltaDb_[index], mode_ == ProQMode::NaturalPhase);
+    rebuildActiveBands();
     firDirty_ = true;
+}
+
+void KobirProQProcessor::rebuildActiveBands() noexcept {
+    int count = 0;
+    for (int i = 0; i < kProQMaxBands; ++i) {
+        if (bands_[i].enabled) activeBandIndices_[count++] = i;
+    }
+    activeBandCount_ = count;
 }
 
 void KobirProQProcessor::clearBand(int index) noexcept {
@@ -77,6 +86,7 @@ void KobirProQProcessor::clearBand(int index) noexcept {
     for (auto& st : stages_[index]) st.reset();
     for (auto& st : tiltHigh_[index]) st.reset();
     scFilters_[index].reset();
+    rebuildActiveBands();
     firDirty_ = true;
 }
 
@@ -251,10 +261,11 @@ void KobirProQProcessor::processBlock(float* left, float* right, int frames,
                                       const float* sidechainR) noexcept {
     if (!left || !right || frames <= 0) return;
 
-    const bool anySolo = [&]() {
-        for (const auto& b : bands_) if (b.enabled && b.solo) return true;
-        return false;
-    }();
+    const int nActive = activeBandCount_;
+    bool anySolo = false;
+    for (int ai = 0; ai < nActive; ++ai) {
+        if (bands_[activeBandIndices_[ai]].solo) { anySolo = true; break; }
+    }
 
     const bool naturalPhase = (mode_ == ProQMode::NaturalPhase);
     const bool linearPhase = (mode_ == ProQMode::LinearPhase);
@@ -265,9 +276,10 @@ void KobirProQProcessor::processBlock(float* left, float* right, int frames,
     }
 
     // Update dynamic envelopes once per block (zero zipper noise, ultra-low CPU)
-    for (int i = 0; i < kProQMaxBands; ++i) {
+    double worstGr = 0.0;
+    for (int ai = 0; ai < nActive; ++ai) {
+        const int i = activeBandIndices_[ai];
         const auto& b = bands_[i];
-        if (!b.enabled) continue;
         if (b.dynEnabled || mode_ == ProQMode::DynamicEq || spectralMode) {
             double peak = 0.0;
             const float* detL = (b.dynSidechain && sidechainL) ? sidechainL : left;
@@ -292,11 +304,13 @@ void KobirProQProcessor::processBlock(float* left, float* right, int frames,
             if (std::fabs(dynDeltaDb_[i]) > 0.05 || b.dynEnabled) {
                 updateBandCoeffs(i, dynDeltaDb_[i], naturalPhase);
             }
+            if (dynDeltaDb_[i] < worstGr) worstGr = dynDeltaDb_[i];
         } else if (std::fabs(dynDeltaDb_[i]) > 0.01) {
             dynDeltaDb_[i] = 0.0;
             updateBandCoeffs(i, 0.0, naturalPhase);
         }
     }
+    worstDynGr_ = worstGr;
 
     const double targetMix = globalBypass_ ? 0.0 : 1.0;
     double sumM2 = 0.0, sumS2 = 0.0;
@@ -319,10 +333,10 @@ void KobirProQProcessor::processBlock(float* left, float* right, int frames,
             firWriteIdx_ = (firWriteIdx_ + 1) % kProQLinearFirTaps;
             procL = accL;
             procR = accR;
-        } else {
-            for (int i = 0; i < kProQMaxBands; ++i) {
+        } else if (nActive > 0) {
+            for (int ai = 0; ai < nActive; ++ai) {
+                const int i = activeBandIndices_[ai];
                 const auto& b = bands_[i];
-                if (!b.enabled) continue;
                 if (anySolo && !b.solo) continue;
 
                 const auto pl = b.placement;

@@ -7,6 +7,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_library(kobir_audio SHARED
     kobir_aaudio_engine.cpp
     kobir_jni.cpp
+    kobir_proq_dsp.cpp
+    kobir_proq_jni.cpp
+    kobir_v2_dsp.cpp
+    kobir_v2_jni.cpp
 )
 
 target_compile_options(kobir_audio PRIVATE
@@ -24,10 +28,12 @@ target_link_options(kobir_audio PRIVATE
     -Wl,-z,max-page-size=16384
 )
 
+find_package(oboe REQUIRED CONFIG)
 find_library(log-lib log)
 find_library(dl-lib dl)
 
 target_link_libraries(kobir_audio
+    oboe::oboe
     ${log-lib}
     ${dl-lib}
 )

@@ -35,9 +35,23 @@ class KobirFreshAirEngine(private var sr: Double = 48000.0) {
     @Volatile var isClipping: Boolean = false
     @Volatile var activityAmt: Float = 0f
 
+    private var nativeHandle: Long = if (KobirV2NativeBridge.isNativeAvailable) {
+        runCatching { KobirV2NativeBridge.createFreshAir(sr) }.getOrDefault(0L)
+    } else 0L
+    private val nativeTel = FloatArray(5)
+
+    fun release() {
+        val h = nativeHandle
+        if (h != 0L) {
+            nativeHandle = 0L
+            runCatching { KobirV2NativeBridge.destroyFreshAir(h) }
+        }
+    }
+
     fun setSampleRate(sampleRate: Double) {
         if (abs(sampleRate - sr) < 1.0) return
         sr = sampleRate.coerceIn(22050.0, 192000.0)
+        if (nativeHandle != 0L) KobirV2NativeBridge.setSrFreshAir(nativeHandle, sr)
         filtersReady = false
     }
 
@@ -51,6 +65,20 @@ class KobirFreshAirEngine(private var sr: Double = 48000.0) {
     }
 
     fun processBlock(l: FloatArray, r: FloatArray, count: Int, state: FreshAirState): Float {
+        if (nativeHandle != 0L && count > 0) {
+            KobirV2NativeBridge.processFreshAir(
+                nativeHandle, l, r, count,
+                state.inputGainDb, state.midAir, state.highAir, state.trimDb,
+                state.harmonicEnabled, state.harmonicAmount, state.midSideMode, state.dryWet,
+                state.bypass, nativeTel
+            )
+            meterPeakDb = nativeTel[0]
+            meterRmsDb = nativeTel[1]
+            meterPeakHoldDb = nativeTel[2]
+            isClipping = nativeTel[3] > 0.5f
+            activityAmt = nativeTel[4]
+            return 0f
+        }
         val targetBypass = if (state.bypass) 0.0 else 1.0
         if (targetBypass == 0.0 && smoothBypass < 0.001) {
             smoothBypass = 0.0

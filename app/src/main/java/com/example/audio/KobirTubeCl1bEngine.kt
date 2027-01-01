@@ -39,9 +39,23 @@ class KobirTubeCl1bEngine(private var sr: Double = 48000.0) {
     @Volatile var vuOutputDb: Float = -20f
     @Volatile var peakLed: Boolean = false
 
+    private var nativeHandle: Long = if (KobirV2NativeBridge.isNativeAvailable) {
+        runCatching { KobirV2NativeBridge.createTubeCl1b(sr) }.getOrDefault(0L)
+    } else 0L
+    private val nativeTel = FloatArray(4)
+
+    fun release() {
+        val h = nativeHandle
+        if (h != 0L) {
+            nativeHandle = 0L
+            runCatching { KobirV2NativeBridge.destroyTubeCl1b(h) }
+        }
+    }
+
     fun setSampleRate(sampleRate: Double) {
         if (abs(sampleRate - sr) < 1.0) return
         sr = sampleRate.coerceIn(22050.0, 192000.0)
+        if (nativeHandle != 0L) KobirV2NativeBridge.setSrTubeCl1b(nativeHandle, sr)
         lastScHp = -1.0
     }
 
@@ -59,6 +73,21 @@ class KobirTubeCl1bEngine(private var sr: Double = 48000.0) {
     }
 
     fun processBlock(l: FloatArray, r: FloatArray, count: Int, state: TubeCl1bState): Float {
+        if (nativeHandle != 0L && count > 0) {
+            val gr = KobirV2NativeBridge.processTubeCl1b(
+                nativeHandle, l, r, count,
+                state.inputGainDb, state.gainDb, state.outputGainDb, state.ratio,
+                state.thresholdDb, state.attackMs, state.releaseSec, state.arMode.ordinal,
+                state.sidechainLowCutHz, state.sidechainListen, state.midSideMode,
+                state.stereoLink, state.dryWet, state.tubeDrive, state.tubeEven, state.tubeOdd,
+                state.analogNoise, state.saturationBypass, state.bypass, nativeTel
+            )
+            vuInputDb = nativeTel[0]
+            vuCompDb = nativeTel[1]
+            vuOutputDb = nativeTel[2]
+            peakLed = nativeTel[3] > 0.5f
+            return gr
+        }
         val targetBypass = if (state.bypass) 0.0 else 1.0
         if (targetBypass == 0.0 && smoothBypass < 0.001) {
             smoothBypass = 0.0

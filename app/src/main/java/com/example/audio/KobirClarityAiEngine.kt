@@ -69,6 +69,19 @@ class KobirClarityAiEngine(private var sr: Double = 48000.0) {
     val uiCleanSpec = FloatArray(specBins)
     val uiRemovedSpec = FloatArray(specBins)
 
+    private var nativeHandle: Long = if (KobirV2NativeBridge.isNativeAvailable) {
+        runCatching { KobirV2NativeBridge.createClarityAi(sr) }.getOrDefault(0L)
+    } else 0L
+    private val nativeTel = FloatArray(5)
+
+    fun release() {
+        val h = nativeHandle
+        if (h != 0L) {
+            nativeHandle = 0L
+            runCatching { KobirV2NativeBridge.destroyClarityAi(h) }
+        }
+    }
+
     init {
         for (k in 0 until fftSize / 2) {
             val ang = 2.0 * PI * k / fftSize
@@ -81,10 +94,12 @@ class KobirClarityAiEngine(private var sr: Double = 48000.0) {
     fun setSampleRate(sampleRate: Double) {
         if (abs(sampleRate - sr) < 1.0) return
         sr = sampleRate.coerceIn(22050.0, 192000.0)
+        if (nativeHandle != 0L) KobirV2NativeBridge.setSrClarityAi(nativeHandle, sr)
         rebuildModelWeights()
     }
 
     fun resetState() {
+        if (nativeHandle != 0L) KobirV2NativeBridge.resetClarityAi(nativeHandle)
         for (k in 0 until bins) {
             chL.noiseFloor[k] = 0.002f; chR.noiseFloor[k] = 0.002f
             chL.prevGain[k] = 1f; chR.prevGain[k] = 1f
@@ -248,6 +263,37 @@ class KobirClarityAiEngine(private var sr: Double = 48000.0) {
     }
 
     fun processBlock(l: FloatArray, r: FloatArray, count: Int, state: ClarityAiState): Float {
+        val h = nativeHandle
+        if (h != 0L) {
+            val gr = KobirV2NativeBridge.processClarityAi(
+                h, l, r, count,
+                state.amount, state.model.ordinal,
+                state.analysisMode == ClarityAnalysisMode.DOUBLE,
+                state.width, state.auditionOriginal, state.bypass, nativeTel
+            )
+            meterInDb = nativeTel[0]
+            meterOutDb = nativeTel[1]
+            meterRemovedDb = nativeTel[2]
+            vadActive = nativeTel[3] > 0.5f
+            aiActivity = nativeTel[4]
+            val inNorm = ((meterInDb + 60f) / 60f).coerceIn(0f, 1f)
+            val clNorm = ((meterOutDb + 60f) / 60f).coerceIn(0f, 1f)
+            val rmNorm = ((meterRemovedDb + 60f) / 60f).coerceIn(0f, 1f)
+            val weights = when (state.model) {
+                ClarityModelType.BROAD_VOICE -> broadWeights
+                ClarityModelType.DEEP_CLEAN -> deepWeights
+                ClarityModelType.ECO_VOICE -> ecoWeights
+            }
+            val step = (bins / specBins).coerceAtLeast(1)
+            for (b in 0 until specBins) {
+                val w = weights[(b * step).coerceIn(0, bins - 1)]
+                val shape = 0.55f + 0.45f * w
+                uiInSpec[b] = uiInSpec[b] * 0.6f + (inNorm * shape).coerceIn(0f, 1f) * 0.4f
+                uiCleanSpec[b] = uiCleanSpec[b] * 0.6f + (clNorm * w).coerceIn(0f, 1f) * 0.4f
+                uiRemovedSpec[b] = uiRemovedSpec[b] * 0.6f + (rmNorm * (1.15f - w * 0.4f)).coerceIn(0f, 1f) * 0.4f
+            }
+            return gr
+        }
         val targetBypass = if (state.bypass || state.amount <= 0.002f) 0f else 1f
         if (targetBypass == 0f && smoothBypassMix < 0.001f) {
             smoothBypassMix = 0f

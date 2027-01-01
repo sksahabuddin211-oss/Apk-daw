@@ -19,7 +19,7 @@ import kotlin.math.sqrt
  */
 object KobirProQNativeBridge {
     val isNativeAvailable: Boolean = try {
-        System.loadLibrary("kobir_proq")
+        System.loadLibrary("kobir_audio")
         true
     } catch (_: Throwable) {
         false
@@ -27,6 +27,7 @@ object KobirProQNativeBridge {
 
     external fun nativeCreate(sampleRate: Double): Long
     external fun nativeDestroy(handle: Long)
+    external fun nativeSetSampleRate(handle: Long, sr: Double)
     external fun nativeSetMode(handle: Long, mode: Int)
     external fun nativeSetChannelModeMs(handle: Long, ms: Boolean)
     external fun nativeSetGlobalBypass(handle: Long, bypass: Boolean)
@@ -38,7 +39,10 @@ object KobirProQNativeBridge {
         dynThresholdDb: Double, dynRangeDb: Double, dynAttackMs: Double, dynReleaseMs: Double,
         dynSidechain: Boolean
     )
-    external fun nativeProcessBlock(handle: Long, leftArr: FloatArray, rightArr: FloatArray, frames: Int)
+    external fun nativeProcessBlock(
+        handle: Long, leftArr: FloatArray, rightArr: FloatArray, frames: Int, outDynDeltas: FloatArray
+    ): Float
+    external fun nativeGetStereoWidth(handle: Long): Float
 }
 
 /**
@@ -124,12 +128,70 @@ class KobirProQEngine(sampleRate: Double = 48000.0) {
     @Volatile var worstDynGrDb: Float = 0f
         private set
 
+    private var nativeHandle: Long = if (KobirProQNativeBridge.isNativeAvailable) {
+        runCatching { KobirProQNativeBridge.nativeCreate(sr) }.getOrDefault(0L)
+    } else 0L
+    private var nativeStateSynced: Boolean = false
+    private var nativeLastState: ProQState = ProQState()
+
+    fun release() {
+        val h = nativeHandle
+        if (h != 0L) {
+            nativeHandle = 0L
+            runCatching { KobirProQNativeBridge.nativeDestroy(h) }
+        }
+    }
+
     fun setSampleRate(sampleRate: Double) {
         val next = sampleRate.coerceIn(44100.0, 192000.0)
         if (abs(next - sr) > 1.0) {
             sr = next
+            if (nativeHandle != 0L) {
+                KobirProQNativeBridge.nativeSetSampleRate(nativeHandle, sr)
+            }
             applyState(lastState)
         }
+    }
+
+    private fun syncNativeState(state: ProQState) {
+        val h = nativeHandle
+        if (h == 0L) return
+        if (nativeStateSynced && state === nativeLastState) return
+        val prev = nativeLastState
+        val first = !nativeStateSynced
+        if (first || state.processingMode != prev.processingMode) {
+            KobirProQNativeBridge.nativeSetMode(h, state.processingMode.ordinal)
+        }
+        if (first || state.channelMode != prev.channelMode) {
+            KobirProQNativeBridge.nativeSetChannelModeMs(h, state.channelMode == ProQChannelMode.MS)
+        }
+        if (first || state.globalBypass != prev.globalBypass) {
+            KobirProQNativeBridge.nativeSetGlobalBypass(h, state.globalBypass)
+        }
+        if (first || state.outputGainDb != prev.outputGainDb) {
+            KobirProQNativeBridge.nativeSetOutputGainDb(h, state.outputGainDb.toDouble())
+        }
+        if (first || state.bands != prev.bands) {
+            val list = state.bands
+            for (i in 0 until PROQ_MAX_BANDS) {
+                if (i < list.size) {
+                    val b = list[i]
+                    KobirProQNativeBridge.nativeSetBand(
+                        h, i, b.enabled, b.solo, b.type.ordinal, b.freqHz.toDouble(),
+                        b.gainDb.toDouble(), b.q.toDouble(), b.slopeDbOct, b.placement.ordinal,
+                        b.dynEnabled, b.dynUpward, b.dynThresholdDb.toDouble(), b.dynRangeDb.toDouble(),
+                        b.dynAttackMs.toDouble(), b.dynReleaseMs.toDouble(), b.dynSidechain
+                    )
+                } else {
+                    KobirProQNativeBridge.nativeSetBand(
+                        h, i, false, false, 0, 1000.0, 0.0, 1.0, 12, 0,
+                        false, false, -22.0, -6.0, 12.0, 140.0, false
+                    )
+                }
+            }
+        }
+        nativeLastState = state
+        nativeStateSynced = true
     }
 
     fun applyState(state: ProQState) {
@@ -186,6 +248,13 @@ class KobirProQEngine(sampleRate: Double = 48000.0) {
         sidechainR: FloatArray? = null
     ): Float {
         if (frames <= 0) return 0f
+        if (nativeHandle != 0L && sidechainL == null && sidechainR == null) {
+            syncNativeState(state)
+            val gr = KobirProQNativeBridge.nativeProcessBlock(nativeHandle, left, right, frames, dynDeltaDb)
+            worstDynGrDb = gr
+            stereoWidth = KobirProQNativeBridge.nativeGetStereoWidth(nativeHandle)
+            return gr
+        }
         applyState(state)
 
         val mode = state.processingMode

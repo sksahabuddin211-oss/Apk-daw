@@ -106,8 +106,10 @@ public:
 
     double bandGainDeltaDb(int index) const noexcept;
     double stereoWidth() const noexcept { return stereoWidth_; }
+    double worstDynGrDb() const noexcept { return worstDynGr_; }
 
 private:
+    void rebuildActiveBands() noexcept;
     void updateBandCoeffs(int idx, double dynDeltaDb, bool naturalPhase) noexcept;
     void rebuildLinearPhaseFir() noexcept;
     static void computeRbj(FilterType type, double freqHz, double gainDb, double q,
@@ -121,6 +123,7 @@ private:
     double smoothOutGain_{1.0};
     double smoothBypassMix_{1.0};
     double stereoWidth_{1.0};
+    double worstDynGr_{0.0};
 
     std::array<BandParams, kProQMaxBands> bands_{};
     std::array<std::array<Biquad64, kProQMaxStages>, kProQMaxBands> stages_{};
@@ -129,6 +132,8 @@ private:
     std::array<double, kProQMaxBands> dynEnv_{};
     std::array<double, kProQMaxBands> dynDeltaDb_{};
     std::array<int, kProQMaxBands> stageCount_{};
+    std::array<int, kProQMaxBands> activeBandIndices_{};
+    int activeBandCount_{0};
 
     // Linear-phase symmetric FIR kernel state
     bool firDirty_{true};

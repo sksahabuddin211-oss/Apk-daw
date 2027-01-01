@@ -1,231 +1,134 @@
 #include "kobir_aaudio_engine.h"
 
 #include <android/log.h>
-#include <dlfcn.h>
+#include <oboe/Oboe.h>
 #include <algorithm>
 #include <cstring>
+#include <memory>
 
-#define LOG_TAG "KobirAAudio"
+#define LOG_TAG "KobirOboe"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 
 namespace kobir {
 
-namespace {
+struct KobirAAudioEngine::Impl final
+    : public oboe::AudioStreamDataCallback,
+      public oboe::AudioStreamErrorCallback {
 
-// Minimal AAudio ABI definitions so we never depend on API-26 link-time symbols (minSdk 24 safe!)
-using AAudioStream = void;
-using AAudioStreamBuilder = void;
-using aaudio_result_t = int32_t;
-using aaudio_data_callback_result_t = int32_t;
+    explicit Impl(KobirAAudioEngine& owner) : engine(owner) {}
 
-constexpr aaudio_result_t kAAudioOk = 0;
-constexpr aaudio_data_callback_result_t kCallbackContinue = 0;
-constexpr int32_t kFormatPcmFloat = 2;
-constexpr int32_t kSharingExclusive = 0;
-constexpr int32_t kSharingShared = 1;
-constexpr int32_t kPerfNone = 10;
-constexpr int32_t kPerfLowLatency = 12;
-constexpr int32_t kDirectionOutput = 0;
-constexpr int32_t kUsageMedia = 1;
-constexpr int32_t kContentMusic = 2;
+    KobirAAudioEngine& engine;
+    std::shared_ptr<oboe::AudioStream> stream;
+    std::unique_ptr<oboe::LatencyTuner> tuner;
+    std::atomic<oboe::LatencyTuner*> activeTuner{nullptr};
 
-using DataCallbackFn = aaudio_data_callback_result_t (*)(AAudioStream*, void*, void*, int32_t);
-using ErrorCallbackFn = void (*)(AAudioStream*, void*, aaudio_result_t);
+    oboe::DataCallbackResult onAudioReady(
+        oboe::AudioStream* /*oboeStream*/,
+        void* audioData,
+        int32_t numFrames
+    ) override {
+        engine.onAudioData(audioData, numFrames);
+        // Adapt hardware buffer size automatically on XRuns (safe on RT thread per Oboe contract)
+        oboe::LatencyTuner* t = activeTuner.load(std::memory_order_acquire);
+        if (t) {
+            t->tune();
+        }
+        return oboe::DataCallbackResult::Continue;
+    }
 
-struct AAudioSyms {
-    aaudio_result_t (*createStreamBuilder)(AAudioStreamBuilder**) = nullptr;
-    aaudio_result_t (*builderDelete)(AAudioStreamBuilder*) = nullptr;
-    void (*builderSetDirection)(AAudioStreamBuilder*, int32_t) = nullptr;
-    void (*builderSetSampleRate)(AAudioStreamBuilder*, int32_t) = nullptr;
-    void (*builderSetChannelCount)(AAudioStreamBuilder*, int32_t) = nullptr;
-    void (*builderSetFormat)(AAudioStreamBuilder*, int32_t) = nullptr;
-    void (*builderSetSharingMode)(AAudioStreamBuilder*, int32_t) = nullptr;
-    void (*builderSetPerformanceMode)(AAudioStreamBuilder*, int32_t) = nullptr;
-    void (*builderSetUsage)(AAudioStreamBuilder*, int32_t) = nullptr;
-    void (*builderSetContentType)(AAudioStreamBuilder*, int32_t) = nullptr;
-    void (*builderSetDataCallback)(AAudioStreamBuilder*, DataCallbackFn, void*) = nullptr;
-    void (*builderSetErrorCallback)(AAudioStreamBuilder*, ErrorCallbackFn, void*) = nullptr;
-    aaudio_result_t (*builderOpenStream)(AAudioStreamBuilder*, AAudioStream**) = nullptr;
-    aaudio_result_t (*streamClose)(AAudioStream*) = nullptr;
-    aaudio_result_t (*streamRequestStart)(AAudioStream*) = nullptr;
-    aaudio_result_t (*streamRequestPause)(AAudioStream*) = nullptr;
-    aaudio_result_t (*streamRequestFlush)(AAudioStream*) = nullptr;
-    aaudio_result_t (*streamRequestStop)(AAudioStream*) = nullptr;
-    int32_t (*streamGetSampleRate)(AAudioStream*) = nullptr;
-    int32_t (*streamGetFramesPerBurst)(AAudioStream*) = nullptr;
-    int32_t (*streamGetBufferSizeInFrames)(AAudioStream*) = nullptr;
-    int32_t (*streamSetBufferSizeInFrames)(AAudioStream*, int32_t) = nullptr;
-    int32_t (*streamGetBufferCapacityInFrames)(AAudioStream*) = nullptr;
-    int32_t (*streamGetXRunCount)(AAudioStream*) = nullptr;
-    int32_t (*streamGetSharingMode)(AAudioStream*) = nullptr;
-    int32_t (*streamGetPerformanceMode)(AAudioStream*) = nullptr;
-    int32_t (*streamGetFormat)(AAudioStream*) = nullptr;
+    bool onError(oboe::AudioStream* /*oboeStream*/, oboe::Result error) override {
+        LOGW("Oboe stream error: %s", oboe::convertToText(error));
+        return false; // Let Oboe close the stream and trigger onErrorAfterClose
+    }
+
+    void onErrorAfterClose(oboe::AudioStream* /*oboeStream*/, oboe::Result error) override {
+        LOGW("Oboe stream closed after error: %s", oboe::convertToText(error));
+        if (error == oboe::Result::ErrorDisconnected) {
+            engine.onStreamDisconnected();
+        }
+    }
 };
 
-template <typename T>
-bool loadSym(void* lib, const char* name, T& fn) noexcept {
-    void* p = dlsym(lib, name);
-    if (!p) return false;
-    fn = reinterpret_cast<T>(p);
+bool KobirAAudioEngine::isAAudioSupported() noexcept {
+    // Oboe automatically uses AAudio on API 27+ (Android 13+) and OpenSL ES on older versions
     return true;
 }
 
-aaudio_data_callback_result_t staticDataCallback(
-    AAudioStream* /*stream*/,
-    void* userData,
-    void* audioData,
-    int32_t numFrames
-) noexcept {
-    auto* engine = static_cast<KobirAAudioEngine*>(userData);
-    return engine ? engine->onAudioData(audioData, numFrames) : kCallbackContinue;
-}
-
-void staticErrorCallback(
-    AAudioStream* /*stream*/,
-    void* userData,
-    aaudio_result_t error
-) noexcept {
-    auto* engine = static_cast<KobirAAudioEngine*>(userData);
-    if (engine) engine->onStreamError(error);
-}
-
-} // namespace
-
-bool KobirAAudioEngine::isAAudioSupported() noexcept {
-    void* lib = dlopen("libaaudio.so", RTLD_LAZY);
-    if (!lib) return false;
-    void* sym = dlsym(lib, "AAudio_createStreamBuilder");
-    dlclose(lib);
-    return sym != nullptr;
-}
-
-KobirAAudioEngine::KobirAAudioEngine() {
+KobirAAudioEngine::KobirAAudioEngine()
+    : mImpl(new Impl(*this)) {
     mDcBlocker.setSampleRate(48000.0f);
 }
 
 KobirAAudioEngine::~KobirAAudioEngine() {
     stop();
-    if (mSyms) {
-        delete static_cast<AAudioSyms*>(mSyms);
-        mSyms = nullptr;
-    }
-    if (mLibHandle) {
-        dlclose(mLibHandle);
-        mLibHandle = nullptr;
-    }
-}
-
-bool KobirAAudioEngine::loadAAudioSymbols() noexcept {
-    if (mSyms && mLibHandle) return true;
-    mLibHandle = dlopen("libaaudio.so", RTLD_NOW);
-    if (!mLibHandle) {
-        LOGW("libaaudio.so not available on this device (falling back to AudioTrack)");
-        return false;
-    }
-    auto* s = new AAudioSyms();
-    const bool ok =
-        loadSym(mLibHandle, "AAudio_createStreamBuilder", s->createStreamBuilder) &&
-        loadSym(mLibHandle, "AAudioStreamBuilder_delete", s->builderDelete) &&
-        loadSym(mLibHandle, "AAudioStreamBuilder_setDirection", s->builderSetDirection) &&
-        loadSym(mLibHandle, "AAudioStreamBuilder_setSampleRate", s->builderSetSampleRate) &&
-        loadSym(mLibHandle, "AAudioStreamBuilder_setChannelCount", s->builderSetChannelCount) &&
-        loadSym(mLibHandle, "AAudioStreamBuilder_setFormat", s->builderSetFormat) &&
-        loadSym(mLibHandle, "AAudioStreamBuilder_setSharingMode", s->builderSetSharingMode) &&
-        loadSym(mLibHandle, "AAudioStreamBuilder_setPerformanceMode", s->builderSetPerformanceMode) &&
-        loadSym(mLibHandle, "AAudioStreamBuilder_setDataCallback", s->builderSetDataCallback) &&
-        loadSym(mLibHandle, "AAudioStreamBuilder_setErrorCallback", s->builderSetErrorCallback) &&
-        loadSym(mLibHandle, "AAudioStreamBuilder_openStream", s->builderOpenStream) &&
-        loadSym(mLibHandle, "AAudioStream_close", s->streamClose) &&
-        loadSym(mLibHandle, "AAudioStream_requestStart", s->streamRequestStart) &&
-        loadSym(mLibHandle, "AAudioStream_requestPause", s->streamRequestPause) &&
-        loadSym(mLibHandle, "AAudioStream_requestFlush", s->streamRequestFlush) &&
-        loadSym(mLibHandle, "AAudioStream_requestStop", s->streamRequestStop) &&
-        loadSym(mLibHandle, "AAudioStream_getSampleRate", s->streamGetSampleRate) &&
-        loadSym(mLibHandle, "AAudioStream_getFramesPerBurst", s->streamGetFramesPerBurst) &&
-        loadSym(mLibHandle, "AAudioStream_getBufferSizeInFrames", s->streamGetBufferSizeInFrames) &&
-        loadSym(mLibHandle, "AAudioStream_setBufferSizeInFrames", s->streamSetBufferSizeInFrames) &&
-        loadSym(mLibHandle, "AAudioStream_getBufferCapacityInFrames", s->streamGetBufferCapacityInFrames) &&
-        loadSym(mLibHandle, "AAudioStream_getXRunCount", s->streamGetXRunCount) &&
-        loadSym(mLibHandle, "AAudioStream_getSharingMode", s->streamGetSharingMode) &&
-        loadSym(mLibHandle, "AAudioStream_getPerformanceMode", s->streamGetPerformanceMode) &&
-        loadSym(mLibHandle, "AAudioStream_getFormat", s->streamGetFormat);
-
-    // Optional usage/content-type hints (API 28+)
-    loadSym(mLibHandle, "AAudioStreamBuilder_setUsage", s->builderSetUsage);
-    loadSym(mLibHandle, "AAudioStreamBuilder_setContentType", s->builderSetContentType);
-
-    if (!ok) {
-        delete s;
-        dlclose(mLibHandle);
-        mLibHandle = nullptr;
-        LOGW("Missing AAudio symbols; falling back to AudioTrack");
-        return false;
-    }
-    mSyms = s;
-    return true;
+    delete mImpl;
+    mImpl = nullptr;
 }
 
 bool KobirAAudioEngine::start(int32_t sampleRate, int32_t latencyMode) {
-    stop();
-    if (!loadAAudioSymbols()) return false;
-    auto* s = static_cast<AAudioSyms*>(mSyms);
+    mTargetSampleRate.store(sampleRate > 0 ? sampleRate : 48000, std::memory_order_relaxed);
+    mTargetLatencyMode.store(latencyMode, std::memory_order_relaxed);
+    mUserStopped.store(false, std::memory_order_release);
+    return openOboeStream(mTargetSampleRate.load(std::memory_order_relaxed), latencyMode);
+}
+
+bool KobirAAudioEngine::openOboeStream(int32_t sampleRate, int32_t latencyMode) {
+    // Close any prior stream cleanly without holding mStreamMutex during close()
+    closeOboeStream();
+    if (!mImpl || mUserStopped.load(std::memory_order_acquire)) return false;
 
     const bool wantExclusive = (latencyMode == static_cast<int32_t>(LatencyMode::ZERO_LIVE) ||
                                 latencyMode == static_cast<int32_t>(LatencyMode::ULTRA_LOW));
     const bool wantLowLatency = (latencyMode != static_cast<int32_t>(LatencyMode::SAFE));
 
-    AAudioStreamBuilder* builder = nullptr;
-    if (s->createStreamBuilder(&builder) != kAAudioOk || !builder) return false;
+    oboe::AudioStreamBuilder builder;
+    builder.setDirection(oboe::Direction::Output)
+           ->setAudioApi(oboe::AudioApi::Unspecified) // Prefers AAudio on Android 13, falls back to OpenSL ES
+           ->setPerformanceMode(wantLowLatency ? oboe::PerformanceMode::LowLatency : oboe::PerformanceMode::None)
+           ->setSharingMode(wantExclusive ? oboe::SharingMode::Exclusive : oboe::SharingMode::Shared)
+           ->setFormat(oboe::AudioFormat::Float)
+           ->setFormatConversionAllowed(true)
+           ->setChannelCount(oboe::ChannelCount::Stereo)
+           ->setSampleRate(sampleRate > 0 ? sampleRate : 48000)
+           ->setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Fastest)
+           ->setUsage(oboe::Usage::Media)
+           ->setContentType(oboe::ContentType::Music)
+           ->setDataCallback(mImpl)
+           ->setErrorCallback(mImpl);
 
-    s->builderSetDirection(builder, kDirectionOutput);
-    s->builderSetSampleRate(builder, sampleRate > 0 ? sampleRate : 48000);
-    s->builderSetChannelCount(builder, 2);
-    s->builderSetFormat(builder, kFormatPcmFloat);
-    s->builderSetSharingMode(builder, wantExclusive ? kSharingExclusive : kSharingShared);
-    s->builderSetPerformanceMode(builder, wantLowLatency ? kPerfLowLatency : kPerfNone);
-    if (s->builderSetUsage) s->builderSetUsage(builder, kUsageMedia);
-    if (s->builderSetContentType) s->builderSetContentType(builder, kContentMusic);
-    s->builderSetDataCallback(builder, staticDataCallback, this);
-    s->builderSetErrorCallback(builder, staticErrorCallback, this);
-
-    AAudioStream* stream = nullptr;
-    aaudio_result_t res = s->builderOpenStream(builder, &stream);
-    if (res != kAAudioOk || !stream) {
-        // Retry with shared mode if exclusive was rejected by device HAL
-        s->builderSetSharingMode(builder, kSharingShared);
-        res = s->builderOpenStream(builder, &stream);
+    std::shared_ptr<oboe::AudioStream> stream;
+    oboe::Result res = builder.openStream(stream);
+    if (res != oboe::Result::OK || !stream) {
+        LOGW("Oboe Exclusive/LowLatency open failed (%s), retrying Shared", oboe::convertToText(res));
+        builder.setSharingMode(oboe::SharingMode::Shared);
+        res = builder.openStream(stream);
     }
-    s->builderDelete(builder);
-
-    if (res != kAAudioOk || !stream) {
-        LOGW("AAudio openStream failed (%d); falling back to AudioTrack", res);
+    if (res != oboe::Result::OK || !stream) {
+        LOGW("Oboe LowLatency open failed (%s), retrying standard performance mode", oboe::convertToText(res));
+        builder.setPerformanceMode(oboe::PerformanceMode::None);
+        res = builder.openStream(stream);
+    }
+    if (res != oboe::Result::OK || !stream) {
+        LOGW("Oboe openStream failed completely: %s", oboe::convertToText(res));
         return false;
     }
 
-    // Reject if device silently negotiated a non-float format
-    if (s->streamGetFormat(stream) != kFormatPcmFloat) {
-        LOGW("AAudio negotiated non-float format; falling back to AudioTrack");
-        s->streamClose(stream);
-        return false;
-    }
+    const int32_t actualSr = stream->getSampleRate();
+    const int32_t burst = std::max(64, stream->getFramesPerBurst());
+    const int32_t capacity = stream->getBufferCapacityInFrames();
 
-    const int32_t actualSr = s->streamGetSampleRate(stream);
-    const int32_t burst = std::max(64, s->streamGetFramesPerBurst(stream));
-    const int32_t capacity = s->streamGetBufferCapacityInFrames(stream);
-
-    // Tune burst multiplier cleanly to cut HAL latency while staying glitch-free
     const int32_t burstMult = [&]() {
         switch (static_cast<LatencyMode>(latencyMode)) {
             case LatencyMode::ZERO_LIVE: return 2;
             case LatencyMode::ULTRA_LOW: return 3;
-            case LatencyMode::BALANCED:  return 4;
+            case LatencyMode::BALANCED:  return 3;
             case LatencyMode::SAFE:
             default:                     return 5;
         }
     }();
     const int32_t targetBuf = std::clamp(burst * burstMult, burst * 2, std::max(burst * 2, capacity));
-    s->streamSetBufferSizeInFrames(stream, targetBuf);
+    stream->setBufferSizeInFrames(targetBuf);
 
     mRing.reset();
     mDcBlocker.setSampleRate(static_cast<float>(actualSr > 0 ? actualSr : sampleRate));
@@ -233,44 +136,58 @@ bool KobirAAudioEngine::start(int32_t sampleRate, int32_t latencyMode) {
     mLastOutL = 0.0f;
     mLastOutR = 0.0f;
     mDeclickPending.store(true, std::memory_order_release);
+
+    {
+        std::lock_guard<std::mutex> lock(mStreamMutex);
+        mImpl->stream = stream;
+        mImpl->tuner = std::make_unique<oboe::LatencyTuner>(*stream);
+        mImpl->activeTuner.store(mImpl->tuner.get(), std::memory_order_release);
+    }
+
     mSampleRate.store(actualSr, std::memory_order_relaxed);
     mFramesPerBurst.store(burst, std::memory_order_relaxed);
-    mBufferFrames.store(s->streamGetBufferSizeInFrames(stream), std::memory_order_relaxed);
-    mIsExclusive.store(s->streamGetSharingMode(stream) == kSharingExclusive ? 1 : 0, std::memory_order_relaxed);
-    mIsLowLatency.store(s->streamGetPerformanceMode(stream) == kPerfLowLatency ? 1 : 0, std::memory_order_relaxed);
+    mBufferFrames.store(stream->getBufferSizeInFrames(), std::memory_order_relaxed);
+    mIsExclusive.store(stream->getSharingMode() == oboe::SharingMode::Exclusive ? 1 : 0, std::memory_order_relaxed);
+    mIsLowLatency.store(stream->getPerformanceMode() == oboe::PerformanceMode::LowLatency ? 1 : 0, std::memory_order_relaxed);
     mXRunCount.store(0, std::memory_order_relaxed);
-    mStream = stream;
     mRunning.store(true, std::memory_order_release);
 
-    res = s->streamRequestStart(stream);
-    if (res != kAAudioOk) {
-        LOGW("AAudio requestStart failed (%d)", res);
+    res = stream->requestStart();
+    if (res != oboe::Result::OK) {
+        LOGW("Oboe requestStart failed: %s", oboe::convertToText(res));
         mRunning.store(false, std::memory_order_release);
-        s->streamClose(stream);
-        mStream = nullptr;
+        closeOboeStream();
         return false;
     }
 
-    LOGI("AAudio started: sr=%d burst=%d buf=%d excl=%d lowLat=%d",
+    LOGI("Oboe started: api=%s sr=%d burst=%d buf=%d excl=%d lowLat=%d",
+         oboe::convertToText(stream->getAudioApi()),
          actualSr, burst, mBufferFrames.load(), mIsExclusive.load(), mIsLowLatency.load());
     return true;
 }
 
 void KobirAAudioEngine::stop() {
+    mUserStopped.store(true, std::memory_order_release);
     mRunning.store(false, std::memory_order_release);
-    closeStreamLocked();
+    closeOboeStream();
     mRing.reset();
 }
 
-void KobirAAudioEngine::closeStreamLocked() noexcept {
-    if (!mStream || !mSyms) return;
-    auto* s = static_cast<AAudioSyms*>(mSyms);
-    auto* stream = static_cast<AAudioStream*>(mStream);
-    mStream = nullptr;
-    s->streamRequestPause(stream);
-    s->streamRequestFlush(stream);
-    s->streamRequestStop(stream);
-    s->streamClose(stream);
+void KobirAAudioEngine::closeOboeStream() noexcept {
+    if (!mImpl) return;
+    std::shared_ptr<oboe::AudioStream> toClose;
+    std::unique_ptr<oboe::LatencyTuner> tunerToDrop;
+    {
+        std::lock_guard<std::mutex> lock(mStreamMutex);
+        mImpl->activeTuner.store(nullptr, std::memory_order_release);
+        toClose = std::move(mImpl->stream);
+        tunerToDrop = std::move(mImpl->tuner);
+    }
+    if (toClose) {
+        toClose->stop();
+        toClose->close();
+    }
+    tunerToDrop.reset();
 }
 
 void KobirAAudioEngine::requestDeclick() noexcept {
@@ -300,16 +217,23 @@ NativeEngineTelemetry KobirAAudioEngine::getTelemetry() const noexcept {
     t.active = mRunning.load(std::memory_order_acquire) ? 1 : 0;
     t.sampleRate = mSampleRate.load(std::memory_order_relaxed);
     t.framesPerBurst = mFramesPerBurst.load(std::memory_order_relaxed);
-    t.bufferFrames = mBufferFrames.load(std::memory_order_relaxed);
+    t.bufferedFrames = static_cast<int32_t>(mRing.availableToRead());
     t.isExclusive = mIsExclusive.load(std::memory_order_relaxed);
     t.isLowLatency = mIsLowLatency.load(std::memory_order_relaxed);
-    t.bufferedFrames = static_cast<int32_t>(mRing.availableToRead());
     t.peakL = mPeakL.load(std::memory_order_relaxed);
     t.peakR = mPeakR.load(std::memory_order_relaxed);
-    if (mStream && mSyms && t.active) {
-        auto* s = static_cast<AAudioSyms*>(mSyms);
-        t.xrunCount = s->streamGetXRunCount(static_cast<AAudioStream*>(mStream));
+
+    std::shared_ptr<oboe::AudioStream> s;
+    if (mImpl && t.active) {
+        std::lock_guard<std::mutex> lock(const_cast<std::mutex&>(mStreamMutex));
+        s = mImpl->stream;
+    }
+    if (s) {
+        t.bufferFrames = s->getBufferSizeInFrames();
+        const auto xr = s->getXRunCount();
+        t.xrunCount = xr ? xr.value() : mXRunCount.load(std::memory_order_relaxed);
     } else {
+        t.bufferFrames = mBufferFrames.load(std::memory_order_relaxed);
         t.xrunCount = mXRunCount.load(std::memory_order_relaxed);
     }
     return t;
@@ -317,7 +241,7 @@ NativeEngineTelemetry KobirAAudioEngine::getTelemetry() const noexcept {
 
 int32_t KobirAAudioEngine::onAudioData(void* audioData, int32_t numFrames) noexcept {
     enableFlushDenormalsToZero();
-    if (!audioData || numFrames <= 0) return kCallbackContinue;
+    if (!audioData || numFrames <= 0) return 0;
 
     auto* out = static_cast<float*>(audioData);
     const uint32_t req = static_cast<uint32_t>(numFrames);
@@ -342,7 +266,7 @@ int32_t KobirAAudioEngine::onAudioData(void* audioData, int32_t numFrames) noexc
         mDeclickPending.store(true, std::memory_order_release);
     }
 
-    // Play/Seek de-click fade-in ramp
+    // Play/Seek/Underrun-recovery de-click fade-in ramp
     if (mDeclickPending.exchange(false, std::memory_order_acq_rel)) {
         const uint32_t fadeLen = std::min(req, 128u);
         for (uint32_t i = 0; i < fadeLen; ++i) {
@@ -360,12 +284,18 @@ int32_t KobirAAudioEngine::onAudioData(void* audioData, int32_t numFrames) noexc
     mLastOutR = out[(req - 1u) * 2u + 1u];
     mPeakL.store(pkL, std::memory_order_relaxed);
     mPeakR.store(pkR, std::memory_order_relaxed);
-    return kCallbackContinue;
+    return 0;
 }
 
-void KobirAAudioEngine::onStreamError(int32_t error) noexcept {
-    LOGW("AAudio stream error callback: %d", error);
+void KobirAAudioEngine::onStreamDisconnected() noexcept {
     mRunning.store(false, std::memory_order_release);
+    if (!mUserStopped.load(std::memory_order_acquire)) {
+        LOGI("Audio route disconnected; auto-reopening Oboe stream...");
+        openOboeStream(
+            mTargetSampleRate.load(std::memory_order_relaxed),
+            mTargetLatencyMode.load(std::memory_order_relaxed)
+        );
+    }
 }
 
 } // namespace kobir

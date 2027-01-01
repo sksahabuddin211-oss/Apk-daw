@@ -839,7 +839,7 @@ private fun MixerNdkBadge(
     val badge = st?.badgeLabel ?: fallbackBadge
     val xruns = st?.xrunCount ?: fallbackXruns
     if (badge.isNotBlank()) {
-        val isActive = badge.startsWith("NDK AAudio")
+        val isActive = badge.startsWith("OBOE ") || badge.startsWith("NDK AAudio")
         val badgeText = if (xruns > 0) "$badge • X:$xruns" else badge
         Box(
             modifier = Modifier

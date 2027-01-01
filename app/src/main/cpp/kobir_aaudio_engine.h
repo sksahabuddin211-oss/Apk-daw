@@ -4,6 +4,7 @@
 #include "spsc_ring_buffer.h"
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 
 namespace kobir {
 
@@ -28,8 +29,10 @@ struct NativeEngineTelemetry {
 };
 
 /**
- * Low-latency real-time AAudio output engine loaded dynamically via dlopen("libaaudio.so")
- * so the APK remains 100% compatible with minSdk 24 while using native MMAP/Exclusive AAudio on API 26+.
+ * Low-latency real-time audio engine powered by Google Oboe (C++17).
+ * Uses AAudio (with MMAP/Exclusive & device quirk workarounds) on Android 8.1+ / Android 13,
+ * automatically falls back to OpenSL ES on older devices, dynamically tunes buffer latency
+ * via oboe::LatencyTuner, and auto-restarts streams on route change / disconnect.
  */
 class KobirAAudioEngine {
 public:
@@ -54,18 +57,26 @@ public:
     bool isRunning() const noexcept { return mRunning.load(std::memory_order_acquire); }
     NativeEngineTelemetry getTelemetry() const noexcept;
 
-    // Invoked on AAudio real-time audio thread (must never allocate or lock!)
+    // Invoked on Oboe real-time audio thread (must never allocate or lock!)
     int32_t onAudioData(void* audioData, int32_t numFrames) noexcept;
-    void onStreamError(int32_t error) noexcept;
+    // Invoked on non-RT callback thread after Oboe closes a disconnected stream
+    void onStreamDisconnected() noexcept;
 
 private:
-    bool loadAAudioSymbols() noexcept;
-    void closeStreamLocked() noexcept;
+    bool openOboeStream(int32_t sampleRate, int32_t latencyMode);
+    void closeOboeStream() noexcept;
+
+    struct Impl;
+    Impl* mImpl = nullptr;
+    std::mutex mStreamMutex;
 
     SpscStereoRingBuffer mRing{16384u}; // ~341ms max headroom at 48kHz (power of 2)
     StereoDcBlocker mDcBlocker;
     std::atomic<bool> mRunning{false};
+    std::atomic<bool> mUserStopped{true};
     std::atomic<bool> mDeclickPending{true};
+    std::atomic<int32_t> mTargetSampleRate{48000};
+    std::atomic<int32_t> mTargetLatencyMode{static_cast<int32_t>(LatencyMode::BALANCED)};
     std::atomic<int32_t> mSampleRate{48000};
     std::atomic<int32_t> mFramesPerBurst{192};
     std::atomic<int32_t> mBufferFrames{0};
@@ -77,10 +88,6 @@ private:
 
     float mLastOutL = 0.0f;
     float mLastOutR = 0.0f;
-
-    void* mLibHandle = nullptr;
-    void* mStream = nullptr;
-    void* mSyms = nullptr;
 };
 
 } // namespace kobir

@@ -50,9 +50,23 @@ class KobirHDelayEngine(private var sr: Double = 48000.0) {
     @Volatile var clipLed: Boolean = false
     @Volatile var effectiveDelayMs: Float = 320f
 
+    private var nativeHandle: Long = if (KobirV2NativeBridge.isNativeAvailable) {
+        runCatching { KobirV2NativeBridge.createHDelay(sr) }.getOrDefault(0L)
+    } else 0L
+    private val nativeTel = FloatArray(2)
+
+    fun release() {
+        val h = nativeHandle
+        if (h != 0L) {
+            nativeHandle = 0L
+            runCatching { KobirV2NativeBridge.destroyHDelay(h) }
+        }
+    }
+
     fun setSampleRate(sampleRate: Double) {
         if (abs(sampleRate - sr) < 1.0) return
         sr = sampleRate.coerceIn(22050.0, 192000.0)
+        if (nativeHandle != 0L) KobirV2NativeBridge.setSrHDelay(nativeHandle, sr)
         maxDelaySamples = (sr * 3.6).toInt().coerceAtLeast(16384)
         bufL = FloatArray(maxDelaySamples)
         bufR = FloatArray(maxDelaySamples)
@@ -103,6 +117,27 @@ class KobirHDelayEngine(private var sr: Double = 48000.0) {
     }
 
     fun processBlock(l: FloatArray, r: FloatArray, count: Int, state: HDelayState, hostBpm: Float) {
+        val targetMs = when (state.syncMode) {
+            HDelaySyncMode.MS -> state.delayMs.toDouble().coerceIn(1.0, 3500.0)
+            HDelaySyncMode.BPM -> (60000.0 / state.bpmValue.coerceIn(40f, 240f)) * state.noteDiv.beats
+            HDelaySyncMode.HOST -> (60000.0 / hostBpm.coerceIn(40f, 240f)) * state.noteDiv.beats
+        }.coerceIn(1.0, 3500.0)
+        effectiveDelayMs = targetMs.toFloat()
+
+        val h = nativeHandle
+        if (h != 0L) {
+            KobirV2NativeBridge.processHDelay(
+                h, l, r, count,
+                effectiveDelayMs, state.feedbackPct, state.stereoMode.ordinal,
+                state.modDepthPct, state.modRateKnob, state.hiPassHz, state.loPassHz,
+                state.loFi, state.analogMode, state.duckingPct, state.freeze,
+                state.dryWetPct, state.outputDb, state.bypass, nativeTel
+            )
+            meterVuDb = nativeTel[0]
+            clipLed = nativeTel[1] > 0.5f
+            return
+        }
+
         val targetBypass = if (state.bypass) 0.0 else 1.0
         if (targetBypass == 0.0 && smoothBypass < 0.001) {
             smoothBypass = 0.0
@@ -113,13 +148,6 @@ class KobirHDelayEngine(private var sr: Double = 48000.0) {
         val lpHz = state.loPassHz.toDouble().coerceIn(20.0, minOf(20000.0, sr * 0.46))
         if (abs(hpHz - lastHp) > 4.0) { hpL.setHighPass(hpHz, sr, 0.7071); hpR.copyFrom(hpL); lastHp = hpHz }
         if (abs(lpHz - lastLp) > 12.0) { lpL.setLowPass(lpHz, sr, 0.7071); lpR.copyFrom(lpL); lastLp = lpHz }
-
-        val targetMs = when (state.syncMode) {
-            HDelaySyncMode.MS -> state.delayMs.toDouble().coerceIn(1.0, 3500.0)
-            HDelaySyncMode.BPM -> (60000.0 / state.bpmValue.coerceIn(40f, 240f)) * state.noteDiv.beats
-            HDelaySyncMode.HOST -> (60000.0 / hostBpm.coerceIn(40f, 240f)) * state.noteDiv.beats
-        }.coerceIn(1.0, 3500.0)
-        effectiveDelayMs = targetMs.toFloat()
 
         val targetSmp = (targetMs * 0.001 * sr).coerceIn(2.0, maxDelaySamples - 8.0)
         val fb = if (state.freeze) 0.999 else (state.feedbackPct.coerceIn(0f, 200f) / 100.0)

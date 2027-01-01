@@ -23,10 +23,10 @@ data class NativeAudioStatus(
 
     val badgeLabel: String
         get() = when {
-            aaudioActive && isExclusive -> "NDK AAudio EX • ${latencyMs}ms"
-            aaudioActive && isLowLatency -> "NDK AAudio LL • ${latencyMs}ms"
-            aaudioActive -> "NDK AAudio • ${latencyMs}ms"
-            nativeLoaded -> "NDK READY"
+            aaudioActive && isExclusive -> "OBOE EX • ${latencyMs}ms"
+            aaudioActive && isLowLatency -> "OBOE LL • ${latencyMs}ms"
+            aaudioActive -> "OBOE • ${latencyMs}ms"
+            nativeLoaded -> "OBOE READY"
             else -> "JVM AUDIO"
         }
 }

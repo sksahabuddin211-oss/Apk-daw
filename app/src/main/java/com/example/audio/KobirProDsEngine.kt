@@ -60,9 +60,23 @@ class KobirProDsEngine(private var sr: Double = 48000.0) {
     private var accIn = 0f
     private var accSib = 0f
 
+    private var nativeHandle: Long = if (KobirV2NativeBridge.isNativeAvailable) {
+        runCatching { KobirV2NativeBridge.createProDs(sr) }.getOrDefault(0L)
+    } else 0L
+    private val nativeTel = FloatArray(4)
+
+    fun release() {
+        val h = nativeHandle
+        if (h != 0L) {
+            nativeHandle = 0L
+            runCatching { KobirV2NativeBridge.destroyProDs(h) }
+        }
+    }
+
     fun setSampleRate(sampleRate: Double) {
         if (abs(sampleRate - sr) < 1.0) return
         sr = sampleRate.coerceIn(22050.0, 192000.0)
+        if (nativeHandle != 0L) KobirV2NativeBridge.setSrProDs(nativeHandle, sr)
         maxLa = ((sr * 0.016).toInt() + 16).coerceAtLeast(1024)
         laBufL = FloatArray(maxLa)
         laBufR = FloatArray(maxLa)
@@ -87,6 +101,29 @@ class KobirProDsEngine(private var sr: Double = 48000.0) {
     }
 
     fun processBlock(l: FloatArray, r: FloatArray, count: Int, state: ProDsState): Float {
+        if (nativeHandle != 0L && count > 0) {
+            val gr = KobirV2NativeBridge.processProDs(
+                nativeHandle, l, r, count,
+                state.thresholdDb, state.rangeDb, state.hpFreqHz, state.lpFreqHz,
+                state.detectMode == ProDsDetectMode.SINGLE_VOCAL,
+                state.bandMode == ProDsBandMode.SPLIT_BAND,
+                state.channelMode.ordinal, state.stereoLink, state.lookaheadMs,
+                state.oversampling, state.inputGainDb, state.outputGainDb,
+                state.audition, state.bypass, nativeTel
+            )
+            meterInDb = nativeTel[0]
+            meterOutDb = nativeTel[1]
+            meterGrDb = nativeTel[2]
+            peakHoldDb = nativeTel[3]
+            // Lightweight block-rate waveform display update
+            val inLin = Math.pow(10.0, (meterInDb / 20.0).toDouble()).toFloat().coerceIn(0f, 1f)
+            val sibLin = (1f - Math.pow(10.0, (gr / 20.0).toDouble()).toFloat()) * inLin.coerceAtLeast(0.15f)
+            val idx = waveWriteIdx % waveSize
+            waveIn[idx] = inLin
+            waveSib[idx] = sibLin.coerceIn(0f, 1f)
+            waveWriteIdx = (idx + 1) % waveSize
+            return gr
+        }
         val targetBypass = if (state.bypass) 0.0 else 1.0
         if (targetBypass == 0.0 && smoothBypass < 0.001) {
             smoothBypass = 0.0
