@@ -67,6 +67,7 @@ enum class StudioKnobStyle {
     PRO_DS_YELLOW,      // Large glossy scalloped yellow cap (Kobir Pro-DS)
     CLARITY_NEURAL,     // Giant glowing deep-purple neural ring (Kobir Clarity AI)
     CL1B_BLACK,         // Vintage black scalloped hardware bakelite knob (Kobir Tube-CL1B)
+    CLA2A_HARDWARE,     // Classic Waves CLA-2A scalloped black skirt + brushed silver aluminum cap
     FRESH_AIR_WHITE,    // Large matte white circular knob w/ cyan/teal halo (Kobir Fresh Air)
     VINTAGE_FLAT,       // Flat bold amber/orange/red Valhalla-style knob (Kobir VintageVerb)
     HDELAY_SILVER_RING, // Black knurled cap w/ bright silver outer skirt (Kobir H-Delay)
@@ -76,6 +77,7 @@ enum class StudioKnobStyle {
 /**
  * Ultra-smooth, ZERO-LAG real-time studio rotary knob with:
  * - Immediate 1:1 pointer tracking (NO spring animation fighting your finger!)
+ * - Density-calibrated horizontal + vertical drag (buttery smooth on every phone DPI)
  * - Logarithmic mapping support for frequencies (10 Hz - 30 kHz) and times
  * - Double-tap knob to reset to defaultValue
  * - Tap the numeric readout badge directly BELOW the knob to TYPE an exact value (supports "2.5k", "-3.2", etc.)
@@ -99,12 +101,14 @@ fun StudioKnob(
     labelColor: Color = Color(0xFFE2E8F0),
     valueBgColor: Color = Color(0xFF0E1016),
     valueTextColor: Color = accentColor,
-    sensitivityPx: Float = 175f,
+    sensitivityPx: Float = -1f,
     showValueBelow: Boolean = true
 ) {
     val curVal by rememberUpdatedState(value)
     val curOnChange by rememberUpdatedState(onValueChange)
     val curEnabled by rememberUpdatedState(enabled)
+    val density = androidx.compose.ui.platform.LocalDensity.current.density
+    val effectiveSensitivity = if (sensitivityPx > 0f) sensitivityPx else (108f * density).coerceIn(130f, 380f)
 
     val lo = valueRange.start
     val hi = valueRange.endInclusive
@@ -150,7 +154,7 @@ fun StudioKnob(
                         }
                     )
                 }
-                .pointerInput(lo, hi, useLog, sensitivityPx) {
+                .pointerInput(lo, hi, useLog, effectiveSensitivity) {
                     detectDragGestures(
                         onDragStart = {
                             if (curEnabled) {
@@ -163,7 +167,7 @@ fun StudioKnob(
                     ) { change, dragAmount ->
                         if (!curEnabled) return@detectDragGestures
                         change.consume()
-                        val delta = (-dragAmount.y + dragAmount.x * 0.3f) / sensitivityPx
+                        val delta = (-dragAmount.y + dragAmount.x * 0.65f) / effectiveSensitivity
                         val nextNorm = (dragNorm + delta).coerceIn(0f, 1f)
                         if (abs(nextNorm - dragNorm) > 0.0001f) {
                             dragNorm = nextNorm
@@ -283,6 +287,53 @@ fun StudioKnob(
                         val p1 = Offset(c.x + (cos(angleRad) * capR * 0.25f).toFloat(), c.y + (sin(angleRad) * capR * 0.25f).toFloat())
                         val p2 = Offset(c.x + (cos(angleRad) * skirtR * 0.94f).toFloat(), c.y + (sin(angleRad) * skirtR * 0.94f).toFloat())
                         drawLine(Color(0xFFF8FAFC), p1, p2, strokeWidth = 2.4.dp.toPx(), cap = StrokeCap.Round)
+                    }
+
+                    StudioKnobStyle.CLA2A_HARDWARE -> {
+                        val skirtR = r * 0.93f
+                        // Realistic cast hardware drop shadow
+                        drawCircle(
+                            color = Color.Black.copy(alpha = 0.52f),
+                            radius = skirtR + 2.dp.toPx(),
+                            center = Offset(c.x + 1.dp.toPx(), c.y + 3.dp.toPx())
+                        )
+                        // Outer glossy dark bakelite ring
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                listOf(Color(0xFF33363C), Color(0xFF17191D), Color(0xFF0A0B0D)),
+                                center = Offset(c.x - skirtR * 0.25f, c.y - skirtR * 0.25f),
+                                radius = skirtR * 1.45f
+                            ),
+                            radius = skirtR,
+                            center = c
+                        )
+                        // Subtle rotating knurl flutes on the bakelite skirt
+                        for (i in 0 until 12) {
+                            val fa = angleRad + i * (2.0 * PI / 12.0)
+                            val f1 = Offset(c.x + (cos(fa) * skirtR * 0.68f).toFloat(), c.y + (sin(fa) * skirtR * 0.68f).toFloat())
+                            val f2 = Offset(c.x + (cos(fa) * skirtR * 0.96f).toFloat(), c.y + (sin(fa) * skirtR * 0.96f).toFloat())
+                            drawLine(Color.White.copy(alpha = 0.08f), f1, f2, strokeWidth = 1.4.dp.toPx(), cap = StrokeCap.Round)
+                        }
+                        // Inner beveled collar
+                        val collarR = skirtR * 0.64f
+                        drawCircle(Color(0xFF0B0C0E), collarR, c)
+                        drawCircle(Color.White.copy(alpha = 0.16f), collarR, c, style = Stroke(0.9.dp.toPx()))
+                        // Brushed machined silver center insert
+                        val capR = skirtR * 0.49f
+                        drawCircle(
+                            brush = Brush.linearGradient(
+                                listOf(Color(0xFFF3F4F6), Color(0xFFBDC2C9), Color(0xFF7B8189), Color(0xFFE5E7EB)),
+                                start = Offset(c.x - capR, c.y - capR),
+                                end = Offset(c.x + capR, c.y + capR)
+                            ),
+                            radius = capR,
+                            center = c
+                        )
+                        drawCircle(Color(0xFF1F2329).copy(alpha = 0.45f), capR, c, style = Stroke(1.dp.toPx()))
+                        // Crisp cream-ivory pointer line on the black skirt
+                        val p1 = Offset(c.x + (cos(angleRad) * (capR + 1.5.dp.toPx())).toFloat(), c.y + (sin(angleRad) * (capR + 1.5.dp.toPx())).toFloat())
+                        val p2 = Offset(c.x + (cos(angleRad) * (skirtR * 0.93f)).toFloat(), c.y + (sin(angleRad) * (skirtR * 0.93f)).toFloat())
+                        drawLine(Color(0xFFFDF6E3), p1, p2, strokeWidth = 2.6.dp.toPx(), cap = StrokeCap.Round)
                     }
 
                     StudioKnobStyle.CLARITY_NEURAL -> {

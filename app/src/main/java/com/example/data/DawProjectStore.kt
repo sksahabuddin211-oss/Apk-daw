@@ -4,6 +4,9 @@ import android.content.Context
 import com.example.audio.AudioEditorEngine
 import com.example.audio.AutomationPoint
 import com.example.audio.BitDepth
+import com.example.audio.Cla2aAnalogMode
+import com.example.audio.Cla2aState
+import com.example.audio.Cla2aVuMode
 import com.example.audio.ClarityAiState
 import com.example.audio.ClarityAnalysisMode
 import com.example.audio.ClarityModelType
@@ -19,6 +22,7 @@ import com.example.audio.HDelayNoteDiv
 import com.example.audio.HDelayState
 import com.example.audio.HDelayStereoMode
 import com.example.audio.HDelaySyncMode
+import com.example.audio.KobirCla2aStore
 import com.example.audio.KobirProQStore
 import com.example.audio.KobirProRackStore
 import com.example.audio.KobirV2Store
@@ -26,6 +30,10 @@ import com.example.audio.MasterDitherMode
 import com.example.audio.MasterLevelState
 import com.example.audio.MasterLufsStandard
 import com.example.audio.MasterQualityMode
+import com.example.audio.ProC2DisplayMode
+import com.example.audio.ProC2Distortion
+import com.example.audio.ProC2State
+import com.example.audio.ProC2Store
 import com.example.audio.ProDsBandMode
 import com.example.audio.ProDsChannelMode
 import com.example.audio.ProDsDetectMode
@@ -287,6 +295,8 @@ object DawProjectStore {
                 DawPluginType.KOBIR_FRESH_AIR -> pluginStates.put(key, encodeFreshAir(KobirV2Store.freshAir.current(p.id)))
                 DawPluginType.KOBIR_VINTAGE_VERB -> pluginStates.put(key, encodeVintageVerb(KobirV2Store.vintageVerb.current(p.id)))
                 DawPluginType.KOBIR_H_DELAY -> pluginStates.put(key, encodeHDelay(KobirV2Store.hDelay.current(p.id)))
+                DawPluginType.KOBIR_CLA_2A -> pluginStates.put(key, encodeCla2a(KobirCla2aStore.current(p.id)))
+                DawPluginType.KOBIR_PRO_C2 -> pluginStates.put(key, encodeProC2(ProC2Store.current(p.id)))
                 DawPluginType.KOBIR_MASTER_LEVEL -> pluginStates.put(key, encodeMasterLevel(KobirV2Store.masterLevel.current(p.id)))
                 else -> KobirProRackStore.bankFor(p.type)?.let { pluginStates.put(key, encodeProRack(it.current(p.id))) }
             }
@@ -467,6 +477,8 @@ object DawProjectStore {
                     DawPluginType.KOBIR_FRESH_AIR -> KobirV2Store.freshAir.update(p.id) { decodeFreshAir(obj) }
                     DawPluginType.KOBIR_VINTAGE_VERB -> KobirV2Store.vintageVerb.update(p.id) { decodeVintageVerb(obj) }
                     DawPluginType.KOBIR_H_DELAY -> KobirV2Store.hDelay.update(p.id) { decodeHDelay(obj) }
+                    DawPluginType.KOBIR_CLA_2A -> KobirCla2aStore.update(p.id) { decodeCla2a(obj) }
+                    DawPluginType.KOBIR_PRO_C2 -> ProC2Store.update(p.id) { decodeProC2(obj) }
                     DawPluginType.KOBIR_MASTER_LEVEL -> KobirV2Store.masterLevel.update(p.id) { decodeMasterLevel(obj) }
                     else -> KobirProRackStore.bankFor(p.type)?.update(p.id) { decodeProRack(obj, it) }
                 }
@@ -761,4 +773,48 @@ object DawProjectStore {
         flag1 = o.optBoolean("flag1", base.flag1),
         bypass = o.optBoolean("bypass", base.bypass)
     )
+
+    private fun encodeCla2a(s: Cla2aState) = JSONObject().apply {
+        put("presetName", s.presetName)
+        put("gain", s.gain.toDouble()); put("peakReduction", s.peakReduction.toDouble())
+        put("isLimitMode", s.isLimitMode); put("vuMode", s.vuMode.name)
+        put("analogMode", s.analogMode.name); put("hiFreq", s.hiFreq.toDouble())
+        put("dryWet", s.dryWet.toDouble()); put("bypass", s.bypass)
+    }
+
+    private fun decodeCla2a(o: JSONObject) = Cla2aState(
+        presetName = o.optString("presetName", "VO Warm Opto"),
+        gain = o.optDouble("gain", 40.0).toFloat(),
+        peakReduction = o.optDouble("peakReduction", 50.0).toFloat(),
+        isLimitMode = o.optBoolean("isLimitMode", false),
+        vuMode = runCatching { Cla2aVuMode.valueOf(o.optString("vuMode")) }.getOrDefault(Cla2aVuMode.GR),
+        analogMode = runCatching { Cla2aAnalogMode.valueOf(o.optString("analogMode")) }.getOrDefault(Cla2aAnalogMode.HZ_60),
+        hiFreq = o.optDouble("hiFreq", 0.0).toFloat(),
+        dryWet = o.optDouble("dryWet", 1.0).toFloat(),
+        bypass = o.optBoolean("bypass", false)
+    )
+
+    private fun encodeProC2(s: ProC2State) = JSONObject().apply {
+        put("presetName", s.presetName)
+        put("threshold", s.threshold.toDouble()); put("ratio", s.ratio.toDouble())
+        put("makeUp", s.makeUp.toDouble()); put("autoGain", s.autoGain)
+        put("limiterOn", s.limiterOn); put("limiterThreshold", s.limiterThreshold.toDouble())
+        put("distortion", s.distortion.name); put("displayMode", s.displayMode.name)
+        put("dryWet", s.dryWet.toDouble()); put("bypass", s.bypass)
+    }
+
+    private fun decodeProC2(o: JSONObject) = ProC2State(
+        presetName = o.optString("presetName", "Vocal Tight"),
+        threshold = o.optDouble("threshold", -20.0).toFloat(),
+        ratio = o.optDouble("ratio", 4.0).toFloat(),
+        makeUp = o.optDouble("makeUp", 0.0).toFloat(),
+        autoGain = o.optBoolean("autoGain", false),
+        limiterOn = o.optBoolean("limiterOn", true),
+        limiterThreshold = o.optDouble("limiterThreshold", -2.0).toFloat(),
+        distortion = runCatching { ProC2Distortion.valueOf(o.optString("distortion")) }.getOrDefault(ProC2Distortion.OFF),
+        displayMode = runCatching { ProC2DisplayMode.valueOf(o.optString("displayMode")) }.getOrDefault(ProC2DisplayMode.METER),
+        dryWet = o.optDouble("dryWet", 1.0).toFloat(),
+        bypass = o.optBoolean("bypass", false)
+    )
 }
+

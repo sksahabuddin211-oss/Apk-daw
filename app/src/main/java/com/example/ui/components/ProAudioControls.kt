@@ -27,6 +27,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -43,6 +44,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -111,10 +113,12 @@ fun RotaryKnob(
     val currentVal by rememberUpdatedState(value)
     val currentOnChange by rememberUpdatedState(onValueChange)
     val currentEnabled by rememberUpdatedState(enabled)
+    val density = LocalDensity.current.density
+    val effectiveSensitivity = (108f * density).coerceIn(130f, 380f)
 
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
     var isDragging by remember { mutableStateOf(false) }
-    var dragNorm by remember { mutableStateOf(((value - valueRange.start) / span).coerceIn(0f, 1f)) }
+    var dragNorm by remember { mutableFloatStateOf(((value - valueRange.start) / span).coerceIn(0f, 1f)) }
     var showTypeDialog by remember { mutableStateOf(false) }
     val animNorm = if (isDragging) dragNorm else ((value - valueRange.start) / span).coerceIn(0f, 1f)
 
@@ -134,7 +138,7 @@ fun RotaryKnob(
                         }
                     )
                 }
-                .pointerInput(valueRange) {
+                .pointerInput(valueRange, effectiveSensitivity) {
                     detectDragGestures(
                         onDragStart = {
                             if (currentEnabled) {
@@ -147,11 +151,12 @@ fun RotaryKnob(
                     ) { change, dragAmount ->
                         if (!currentEnabled) return@detectDragGestures
                         change.consume()
-                        val sensitivity = 180f
-                        val deltaNorm = (-dragAmount.y + dragAmount.x * 0.3f) / sensitivity
+                        val deltaNorm = (-dragAmount.y + dragAmount.x * 0.65f) / effectiveSensitivity
                         val nextNorm = (dragNorm + deltaNorm).coerceIn(0f, 1f)
-                        dragNorm = nextNorm
-                        currentOnChange((valueRange.start + nextNorm * span).coerceIn(valueRange.start, valueRange.endInclusive))
+                        if (abs(nextNorm - dragNorm) > 0.0001f) {
+                            dragNorm = nextNorm
+                            currentOnChange((valueRange.start + nextNorm * span).coerceIn(valueRange.start, valueRange.endInclusive))
+                        }
                     }
                 },
             contentAlignment = Alignment.Center

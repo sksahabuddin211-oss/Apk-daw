@@ -264,6 +264,8 @@ fun AuxReverbBusPanel(
                     DawPluginType.KOBIR_FRESH_AIR -> KobirFreshAirFace(pluginId = activePlugin.id)
                     DawPluginType.KOBIR_VINTAGE_VERB -> KobirVintageVerbFace(pluginId = activePlugin.id)
                     DawPluginType.KOBIR_H_DELAY -> KobirHDelayFace(pluginId = activePlugin.id)
+                    DawPluginType.KOBIR_CLA_2A -> KobirCla2aFace(pluginId = activePlugin.id)
+                    DawPluginType.KOBIR_PRO_C2 -> KobirProC2Face(pluginId = activePlugin.id)
                     DawPluginType.KOBIR_MASTER_LEVEL -> KobirMasterLevelFace(pluginId = activePlugin.id)
                     else -> KobirProRackFace(pluginId = activePlugin.id, pluginType = activePlugin.type)
                 }

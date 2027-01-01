@@ -103,16 +103,23 @@ class TrackPluginChainState(private val sr: Float) {
         lastGainReductionDb = worstGr
     }
 
-    fun latencySamples(plugins: List<DawFxPlugin>): Int {
-        var total = 0
-        for (i in 0 until plugins.size) {
-            val p = plugins[i]
-            if (!p.enabled || p.mix <= 0.001f) continue
-            if (p.type == DawPluginType.KOBIR_CLARITY_AI) {
-                total += 256
+    fun latencySamples(plugins: List<DawFxPlugin>): Int = estimateLatencySamples(plugins, sr.toDouble())
+
+    companion object {
+        fun estimateLatencySamples(plugins: List<DawFxPlugin>, sr: Double): Int {
+            var total = 0
+            for (i in 0 until plugins.size) {
+                val p = plugins[i]
+                if (!p.enabled || p.mix <= 0.001f) continue
+                if (p.type == DawPluginType.KOBIR_CLARITY_AI) {
+                    val clarityState = KobirV2Store.clarityAi.current(p.id)
+                    if (!clarityState.bypass && clarityState.amount > 0.002f) {
+                        total += KobirClarityAiEngine.latencySamples(sr)
+                    }
+                }
             }
+            return total
         }
-        return total
     }
 
     fun release() {

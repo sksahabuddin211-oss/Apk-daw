@@ -7,6 +7,7 @@ import kotlin.math.exp
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -393,5 +394,22 @@ class KobirClarityAiEngine(private var sr: Double = 48000.0) {
         meterOutDb = (20f * log10(max(outPk, 1e-4f))).coerceIn(-60f, 6f)
         meterRemovedDb = (20f * log10(max(remPk, 1e-4f))).coerceIn(-60f, 6f)
         return (-aiActivity * 18f * amt).coerceAtMost(0f)
+    }
+
+    companion object {
+        /**
+         * Exact Clarity AI pipeline delay in samples:
+         * - Native C++ RNNoise engine aligns output to 2 x 480-sample frames @ 48 kHz (960 samples @ 48 kHz)
+         * - Kotlin STFT fallback uses 256-sample overlap-add ring
+         */
+        fun latencySamples(sampleRate: Double): Int {
+            return if (KobirV2NativeBridge.isNativeAvailable) {
+                (2.0 * 480.0 * sampleRate.coerceIn(22050.0, 192000.0) / 48000.0)
+                    .roundToInt()
+                    .coerceAtLeast(32)
+            } else {
+                256
+            }
+        }
     }
 }

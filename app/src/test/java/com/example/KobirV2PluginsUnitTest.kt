@@ -1,5 +1,7 @@
 package com.example
 
+import com.example.audio.Cla2aAnalogMode
+import com.example.audio.Cla2aState
 import com.example.audio.ClarityAiState
 import com.example.audio.ClarityAnalysisMode
 import com.example.audio.ClarityModelType
@@ -11,15 +13,19 @@ import com.example.audio.DawTrack
 import com.example.audio.FreshAirState
 import com.example.audio.HDelayState
 import com.example.audio.HDelayStereoMode
+import com.example.audio.KobirCla2aEngine
 import com.example.audio.KobirClarityAiEngine
 import com.example.audio.KobirFreshAirEngine
 import com.example.audio.KobirHDelayEngine
 import com.example.audio.KobirMasterLevelEngine
+import com.example.audio.KobirProC2Engine
 import com.example.audio.KobirProDsEngine
 import com.example.audio.KobirVintageVerbEngine
 import com.example.audio.MasterDitherMode
 import com.example.audio.MasterLevelState
 import com.example.audio.MultitrackDawEngine
+import com.example.audio.ProC2Distortion
+import com.example.audio.ProC2State
 import com.example.audio.ProDsBandMode
 import com.example.audio.ProDsDetectMode
 import com.example.audio.ProDsState
@@ -241,4 +247,51 @@ class KobirV2PluginsUnitTest {
         assertEquals(120f, parseKnobTypedValue("120Hz", 20f, 20000f)!!, 0.01f)
         assertEquals(0.5f, parseKnobTypedValue("0.5s", 0.05f, 10f)!!, 0.01f)
     }
+
+    @Test
+    fun cla2aCompressesVocalAndCalibratesGainAndVu() {
+        val sr = 48000.0
+        val n = 24000 // 0.5s
+        val dry = sine(n, sr, 440.0, 0.25) // ~ -12 dBFS vocal peak
+        val l = dry.copyOf()
+        val r = dry.copyOf()
+        val engine = KobirCla2aEngine(sr)
+        val gr = engine.processBlock(l, r, n, Cla2aState(gain = 40f, peakReduction = 50f, hiFreq = 0f, analogMode = Cla2aAnalogMode.HZ_60))
+        assertTrue("CLA-2A output must be finite", allFinite(l, r))
+        assertTrue("CLA-2A default peakReduction=50 must produce measurable gain reduction ($gr dB)", gr < -1.0f)
+        assertTrue("CLA-2A input VU meter should read above -20 VU (${engine.meterVuInDb})", engine.meterVuInDb > -15f)
+
+        // Gain = 80 should boost significantly vs gain = 40
+        val boostL = dry.copyOf()
+        val boostR = dry.copyOf()
+        val boostEngine = KobirCla2aEngine(sr)
+        boostEngine.processBlock(boostL, boostR, n, Cla2aState(gain = 80f, peakReduction = 50f, analogMode = Cla2aAnalogMode.OFF))
+        assertTrue("CLA-2A gain=80 must boost RMS over gain=40", rms(boostL, n / 2, n) > rms(l, n / 2, n) * 1.4)
+    }
+
+    @Test
+    fun proC2CompressesAndLimitsCleanly() {
+        val sr = 48000.0
+        val n = 16000
+        val dry = sine(n, sr, 300.0, 0.65)
+        val l = dry.copyOf()
+        val r = dry.copyOf()
+        val engine = KobirProC2Engine(sr)
+        val gr = engine.processBlock(
+            l, r, n,
+            ProC2State(
+                threshold = -24f,
+                ratio = 6f,
+                makeUp = 10f,
+                limiterOn = true,
+                limiterThreshold = -3f,
+                distortion = ProC2Distortion.SOFT
+            )
+        )
+        assertTrue("Pro-C 2 output must be finite", allFinite(l, r))
+        assertTrue("Pro-C 2 must register compression GR ($gr dB)", gr < -2.0f)
+        val ceilLin = Math.pow(10.0, -3.0 / 20.0).toFloat() + 0.02f
+        assertTrue("Pro-C 2 limiter must keep peaks under ceiling", l.drop(n / 4).all { abs(it) <= ceilLin })
+    }
 }
+

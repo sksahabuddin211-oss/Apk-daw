@@ -748,7 +748,7 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
         private val duckGainBuf = FloatArray(2048)
 
         // Automatic Plugin Delay Compensation (PDC) — lazily allocated ONLY when latent plugin is active
-        private val maxPdcSamples = 2048
+        private val maxPdcSamples = 4096
         private val pdcBufL = HashMap<Int, FloatArray>(8)
         private val pdcBufR = HashMap<Int, FloatArray>(8)
         private val pdcWrite = HashMap<Int, Int>(8)
@@ -882,11 +882,8 @@ class MultitrackDawEngine(val sampleRate: Int = 48000) {
                 val aud = !tr.muted && tr.id !in mutedOverrideIds && (!anySolo || tr.solo)
                 if (!aud || tr.fxPlugins.isEmpty()) continue
                 val chain = trackFxChains[tr.id]
-                val lat = chain?.latencySamples(tr.fxPlugins) ?: run {
-                    var l = 0
-                    for (p in tr.fxPlugins) if (p.enabled && p.mix > 0.001f && p.type == DawPluginType.KOBIR_CLARITY_AI) l += 256
-                    l
-                }
+                val lat = chain?.latencySamples(tr.fxPlugins)
+                    ?: TrackPluginChainState.estimateLatencySamples(tr.fxPlugins, sr.toDouble())
                 if (lat > 0) {
                     trackLatencyScratch[tr.id] = lat
                     if (lat > maxTrackLatency) maxTrackLatency = lat
