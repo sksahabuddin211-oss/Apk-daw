@@ -60,6 +60,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
 import com.example.audio.DawBottomPanel
 import com.example.audio.DawClip
 import com.example.audio.DawMasterFx
@@ -104,7 +106,8 @@ private val InkDark = Color(0xFF14181F)
  */
 @Composable
 fun AemTopTransportBar(
-    positionMs: Long,
+    positionMs: Long = 0L,
+    positionMsFlow: StateFlow<Long>? = null,
     bpm: Float,
     isPlaying: Boolean,
     isRecording: Boolean,
@@ -211,13 +214,10 @@ fun AemTopTransportBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = formatAemClock(positionMs),
-                    fontFamily = MonoFontFamily,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (isRecording) Color(0xFFFF4D4F) else Color(0xFF4DD2FF),
-                    letterSpacing = 0.6.sp
+                TransportClockText(
+                    positionMs = positionMs,
+                    positionMsFlow = positionMsFlow,
+                    isRecording = isRecording
                 )
                 Text(
                     text = "${bpm.roundToInt()} BPM",
@@ -859,6 +859,28 @@ fun AemClipEditDrawer(
             }
         }
     }
+}
+
+@Composable
+private fun TransportClockText(
+    positionMs: Long,
+    positionMsFlow: StateFlow<Long>?,
+    isRecording: Boolean
+) {
+    val livePos = if (positionMsFlow != null) {
+        val v by positionMsFlow.collectAsStateWithLifecycle()
+        v
+    } else {
+        positionMs
+    }
+    Text(
+        text = formatAemClock(livePos),
+        fontFamily = MonoFontFamily,
+        fontSize = 12.5.sp,
+        fontWeight = FontWeight.Bold,
+        color = if (isRecording) Color(0xFFFF4D4F) else Color(0xFF4DD2FF),
+        letterSpacing = 0.6.sp
+    )
 }
 
 internal fun formatAemClock(ms: Long): String {

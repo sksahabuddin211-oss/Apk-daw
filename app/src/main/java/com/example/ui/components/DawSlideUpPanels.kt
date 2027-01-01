@@ -46,8 +46,10 @@ import com.example.audio.DawPluginType
 import com.example.audio.DawTrack
 import com.example.audio.HDelaySyncMode
 import com.example.audio.KobirV2Store
+import com.example.audio.NativeAudioStatus
 import com.example.audio.VocalChainPreset
 import com.example.ui.theme.MonoFontFamily
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.roundToInt
 
 private val BrushedPanelBrush = Brush.verticalGradient(
@@ -86,7 +88,8 @@ fun SlideUpMixerPanel(
     buses: List<DawBus>,
     masterGainDb: Float,
     masterFx: DawMasterFx,
-    meters: DawMeterSnapshot,
+    meters: DawMeterSnapshot = DawMeterSnapshot(),
+    metersFlow: StateFlow<DawMeterSnapshot>? = null,
     onTrackGain: (Int, Float) -> Unit,
     onTrackPan: (Int, Float) -> Unit,
     onRevSend: (Int, Float) -> Unit,
@@ -107,6 +110,7 @@ fun SlideUpMixerPanel(
     onClose: () -> Unit,
     nativeBadge: String = "",
     nativeXruns: Int = 0,
+    nativeStatusFlow: StateFlow<NativeAudioStatus>? = null,
     modifier: Modifier = Modifier
 ) {
     val auxVerbState by KobirV2Store.vintageVerb.flow(KobirV2Store.AUX_REVERB_PLUGIN_ID).collectAsStateWithLifecycle()
@@ -132,41 +136,15 @@ fun SlideUpMixerPanel(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("CONSOLE MIXER", fontFamily = MonoFontFamily, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF14181F), letterSpacing = 0.8.sp)
-                Text(
-                    text = "LUFS ${if (meters.masterLufs <= -58f) "--" else "${"%.1f".format(meters.masterLufs)}"}",
-                    fontFamily = MonoFontFamily,
-                    fontSize = 8.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF3E4754)
+                MixerLufsText(meters = meters, metersFlow = metersFlow)
+                MixerNdkBadge(
+                    fallbackBadge = nativeBadge,
+                    fallbackXruns = nativeXruns,
+                    nativeStatusFlow = nativeStatusFlow
                 )
-                if (nativeBadge.isNotBlank()) {
-                    val isActive = nativeBadge.startsWith("NDK AAudio")
-                    val badgeText = if (nativeXruns > 0) "$nativeBadge • X:$nativeXruns" else nativeBadge
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(if (isActive) Color(0xFF0E3B25) else Color(0xFF232830))
-                            .border(0.7.dp, if (isActive) Color(0xFF26C948) else Color(0xFF556070), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 6.dp, vertical = 1.dp)
-                            .testTag("ndk_status_badge")
-                    ) {
-                        Text(
-                            text = badgeText,
-                            fontFamily = MonoFontFamily,
-                            fontSize = 7.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isActive) Color(0xFF4ADE80) else Color(0xFF93C5FD)
-                        )
-                    }
-                }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(if (meters.isClipping) Color(0xFFE53935) else Color(0xFF26C948))
-                )
+                MixerClipLed(meters = meters, metersFlow = metersFlow)
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))
@@ -196,6 +174,7 @@ fun SlideUpMixerPanel(
                     track = t,
                     accent = accent,
                     vuDb = if (t.muted) -60f else (meters.trackVuDb[t.id] ?: -60f),
+                    metersFlow = metersFlow,
                     onGain = { onTrackGain(t.id, it) },
                     onPan = { onTrackPan(t.id, it) },
                     onRevSend = { onRevSend(t.id, it) },
@@ -439,11 +418,9 @@ fun SlideUpMixerPanel(
                         onValueChange = onMasterGain,
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
-                    DualLedLadderMeter(
-                        peakDbL = meters.masterPeakL,
-                        peakDbR = meters.masterPeakR,
-                        stereo = true,
-                        segments = 16,
+                    MasterLedLadder(
+                        meters = meters,
+                        metersFlow = metersFlow,
                         modifier = Modifier.width(24.dp).fillMaxHeight().padding(vertical = 4.dp)
                     )
                 }
@@ -464,6 +441,7 @@ private fun SilverTrackStrip(
     track: DawTrack,
     accent: Color,
     vuDb: Float,
+    metersFlow: StateFlow<DawMeterSnapshot>?,
     onGain: (Float) -> Unit,
     onPan: (Float) -> Unit,
     onRevSend: (Float) -> Unit,
@@ -474,7 +452,6 @@ private fun SilverTrackStrip(
     onOpenFx: () -> Unit
 ) {
     val fxCount = track.activePluginCount
-    val vuNorm = ((vuDb + 48f) / 48f).coerceIn(0f, 1f)
     Column(
         modifier = Modifier
             .width(128.dp)
@@ -544,20 +521,12 @@ private fun SilverTrackStrip(
                 onValueChange = onGain,
                 modifier = Modifier.weight(1f).height(20.dp)
             )
-            Box(
-                modifier = Modifier
-                    .width(22.dp)
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(Color(0xFF1A1E24))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(vuNorm)
-                        .background(if (vuDb > -1f) Color(0xFFE53935) else Color(0xFF26C948))
-                )
-            }
+            TrackMiniVuBar(
+                trackId = track.id,
+                muted = track.muted,
+                fallbackVuDb = vuDb,
+                metersFlow = metersFlow
+            )
         }
         Text(
             text = "${if (track.gainDb > 0f) "+" else ""}${"%.1f".format(track.gainDb)} dB",
@@ -826,4 +795,118 @@ private fun SlideUpFxSlotCard(
             Spacer(Modifier.height(1.dp))
         }
     }
+}
+
+@Composable
+private fun MixerLufsText(meters: DawMeterSnapshot, metersFlow: StateFlow<DawMeterSnapshot>?) {
+    val m = if (metersFlow != null) {
+        val v by metersFlow.collectAsStateWithLifecycle()
+        v
+    } else meters
+    Text(
+        text = "LUFS ${if (m.masterLufs <= -58f) "--" else "${"%.1f".format(m.masterLufs)}"}",
+        fontFamily = MonoFontFamily,
+        fontSize = 8.sp,
+        fontWeight = FontWeight.Bold,
+        color = Color(0xFF3E4754)
+    )
+}
+
+@Composable
+private fun MixerClipLed(meters: DawMeterSnapshot, metersFlow: StateFlow<DawMeterSnapshot>?) {
+    val m = if (metersFlow != null) {
+        val v by metersFlow.collectAsStateWithLifecycle()
+        v
+    } else meters
+    Box(
+        modifier = Modifier
+            .size(8.dp)
+            .clip(CircleShape)
+            .background(if (m.isClipping) Color(0xFFE53935) else Color(0xFF26C948))
+    )
+}
+
+@Composable
+private fun MixerNdkBadge(
+    fallbackBadge: String,
+    fallbackXruns: Int,
+    nativeStatusFlow: StateFlow<NativeAudioStatus>?
+) {
+    val st = if (nativeStatusFlow != null) {
+        val v by nativeStatusFlow.collectAsStateWithLifecycle()
+        v
+    } else null
+    val badge = st?.badgeLabel ?: fallbackBadge
+    val xruns = st?.xrunCount ?: fallbackXruns
+    if (badge.isNotBlank()) {
+        val isActive = badge.startsWith("NDK AAudio")
+        val badgeText = if (xruns > 0) "$badge • X:$xruns" else badge
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .background(if (isActive) Color(0xFF0E3B25) else Color(0xFF232830))
+                .border(0.7.dp, if (isActive) Color(0xFF26C948) else Color(0xFF556070), RoundedCornerShape(4.dp))
+                .padding(horizontal = 6.dp, vertical = 1.dp)
+                .testTag("ndk_status_badge")
+        ) {
+            Text(
+                text = badgeText,
+                fontFamily = MonoFontFamily,
+                fontSize = 7.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (isActive) Color(0xFF4ADE80) else Color(0xFF93C5FD)
+            )
+        }
+    }
+}
+
+@Composable
+private fun TrackMiniVuBar(
+    trackId: Int,
+    muted: Boolean,
+    fallbackVuDb: Float,
+    metersFlow: StateFlow<DawMeterSnapshot>?
+) {
+    val vuDb = if (muted) {
+        -60f
+    } else if (metersFlow != null) {
+        val v by metersFlow.collectAsStateWithLifecycle()
+        v.trackVuDb[trackId] ?: -60f
+    } else {
+        fallbackVuDb
+    }
+    val vuNorm = ((vuDb + 48f) / 48f).coerceIn(0f, 1f)
+    Box(
+        modifier = Modifier
+            .width(22.dp)
+            .height(6.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(Color(0xFF1A1E24))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .fillMaxWidth(vuNorm)
+                .background(if (vuDb > -1f) Color(0xFFE53935) else Color(0xFF26C948))
+        )
+    }
+}
+
+@Composable
+private fun MasterLedLadder(
+    meters: DawMeterSnapshot,
+    metersFlow: StateFlow<DawMeterSnapshot>?,
+    modifier: Modifier = Modifier
+) {
+    val m = if (metersFlow != null) {
+        val v by metersFlow.collectAsStateWithLifecycle()
+        v
+    } else meters
+    DualLedLadderMeter(
+        peakDbL = m.masterPeakL,
+        peakDbR = m.masterPeakR,
+        stereo = true,
+        segments = 16,
+        modifier = modifier
+    )
 }

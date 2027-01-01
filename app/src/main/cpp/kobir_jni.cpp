@@ -1,9 +1,17 @@
 #include <jni.h>
+#include <algorithm>
 #include "kobir_aaudio_engine.h"
 #include "kobir_dsp.h"
 
 namespace {
 kobir::KobirAAudioEngine gEngine;
+constexpr jint kMaxScratchFrames = 2048;
+constexpr jint kMaxScratchFloats = kMaxScratchFrames * 2;
+thread_local jfloat tInterleaved[kMaxScratchFloats];
+thread_local jfloat tBufA[kMaxScratchFrames];
+thread_local jfloat tBufB[kMaxScratchFrames];
+thread_local jfloat tBufC[kMaxScratchFrames];
+thread_local jfloat tBufD[kMaxScratchFrames];
 }
 
 extern "C" {
@@ -51,11 +59,24 @@ Java_com_example_audio_NativeAudioBridge_nativeWriteStereoFloat(
     const jint needed = offsetFloats + frameCount * 2;
     if (needed > len) return 0;
 
-    jfloat* ptr = static_cast<jfloat*>(env->GetPrimitiveArrayCritical(data, nullptr));
-    if (!ptr) return 0;
-    const uint32_t written = gEngine.writeStereoFloat(ptr + offsetFloats, static_cast<uint32_t>(frameCount));
-    env->ReleasePrimitiveArrayCritical(data, ptr, JNI_ABORT);
-    return static_cast<jint>(written);
+    jint remaining = frameCount;
+    jint curOffset = offsetFloats;
+    jint totalWritten = 0;
+    while (remaining > 0) {
+        const jint chunkFrames = std::min(remaining, kMaxScratchFrames);
+        const jint chunkFloats = chunkFrames * 2;
+        env->GetFloatArrayRegion(data, curOffset, chunkFloats, tInterleaved);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            break;
+        }
+        const uint32_t written = gEngine.writeStereoFloat(tInterleaved, static_cast<uint32_t>(chunkFrames));
+        totalWritten += static_cast<jint>(written);
+        if (static_cast<jint>(written) < chunkFrames) break;
+        curOffset += chunkFloats;
+        remaining -= chunkFrames;
+    }
+    return totalWritten;
 }
 
 JNIEXPORT jint JNICALL
@@ -108,18 +129,21 @@ Java_com_example_audio_NativeAudioBridge_nativeApplyCrossfadeBlend(
     jfloat coeff
 ) {
     if (!left || !right || !dryL || !dryR || count <= 0) return smoothMix;
-    jfloat* lPtr = static_cast<jfloat*>(env->GetPrimitiveArrayCritical(left, nullptr));
-    jfloat* rPtr = static_cast<jfloat*>(env->GetPrimitiveArrayCritical(right, nullptr));
-    jfloat* dlPtr = static_cast<jfloat*>(env->GetPrimitiveArrayCritical(dryL, nullptr));
-    jfloat* drPtr = static_cast<jfloat*>(env->GetPrimitiveArrayCritical(dryR, nullptr));
     float nextMix = smoothMix;
-    if (lPtr && rPtr && dlPtr && drPtr) {
-        nextMix = kobir::applyCrossfadeBlend(lPtr, rPtr, dlPtr, drPtr, count, smoothMix, targetMix, coeff);
+    jint offset = 0;
+    jint remaining = count;
+    while (remaining > 0) {
+        const jint chunk = std::min(remaining, kMaxScratchFrames);
+        env->GetFloatArrayRegion(left, offset, chunk, tBufA);
+        env->GetFloatArrayRegion(right, offset, chunk, tBufB);
+        env->GetFloatArrayRegion(dryL, offset, chunk, tBufC);
+        env->GetFloatArrayRegion(dryR, offset, chunk, tBufD);
+        nextMix = kobir::applyCrossfadeBlend(tBufA, tBufB, tBufC, tBufD, chunk, nextMix, targetMix, coeff);
+        env->SetFloatArrayRegion(left, offset, chunk, tBufA);
+        env->SetFloatArrayRegion(right, offset, chunk, tBufB);
+        offset += chunk;
+        remaining -= chunk;
     }
-    if (drPtr) env->ReleasePrimitiveArrayCritical(dryR, drPtr, JNI_ABORT);
-    if (dlPtr) env->ReleasePrimitiveArrayCritical(dryL, dlPtr, JNI_ABORT);
-    if (rPtr) env->ReleasePrimitiveArrayCritical(right, rPtr, 0);
-    if (lPtr) env->ReleasePrimitiveArrayCritical(left, lPtr, 0);
     return nextMix;
 }
 
@@ -138,17 +162,23 @@ Java_com_example_audio_NativeAudioBridge_nativeMixAndPanAccumulate(
     jfloat panR
 ) {
     if (!dstL || !dstR || !srcL || !srcR || count <= 0) return;
-    jfloat* dl = static_cast<jfloat*>(env->GetPrimitiveArrayCritical(dstL, nullptr));
-    jfloat* dr = static_cast<jfloat*>(env->GetPrimitiveArrayCritical(dstR, nullptr));
-    jfloat* sl = static_cast<jfloat*>(env->GetPrimitiveArrayCritical(srcL, nullptr));
-    jfloat* sr = static_cast<jfloat*>(env->GetPrimitiveArrayCritical(srcR, nullptr));
-    if (dl && dr && sl && sr) {
-        kobir::mixAndPanAccumulate(dl, dr, sl, sr, count, gainStart, gainEnd, panL, panR);
+    jint offset = 0;
+    jint remaining = count;
+    const float invCount = 1.0f / static_cast<float>(count);
+    while (remaining > 0) {
+        const jint chunk = std::min(remaining, kMaxScratchFrames);
+        const float g0 = gainStart + (gainEnd - gainStart) * (static_cast<float>(offset) * invCount);
+        const float g1 = gainStart + (gainEnd - gainStart) * (static_cast<float>(offset + chunk) * invCount);
+        env->GetFloatArrayRegion(dstL, offset, chunk, tBufA);
+        env->GetFloatArrayRegion(dstR, offset, chunk, tBufB);
+        env->GetFloatArrayRegion(srcL, offset, chunk, tBufC);
+        env->GetFloatArrayRegion(srcR, offset, chunk, tBufD);
+        kobir::mixAndPanAccumulate(tBufA, tBufB, tBufC, tBufD, chunk, g0, g1, panL, panR);
+        env->SetFloatArrayRegion(dstL, offset, chunk, tBufA);
+        env->SetFloatArrayRegion(dstR, offset, chunk, tBufB);
+        offset += chunk;
+        remaining -= chunk;
     }
-    if (sr) env->ReleasePrimitiveArrayCritical(srcR, sr, JNI_ABORT);
-    if (sl) env->ReleasePrimitiveArrayCritical(srcL, sl, JNI_ABORT);
-    if (dr) env->ReleasePrimitiveArrayCritical(dstR, dr, 0);
-    if (dl) env->ReleasePrimitiveArrayCritical(dstL, dl, 0);
 }
 
 JNIEXPORT void JNICALL
@@ -159,13 +189,19 @@ Java_com_example_audio_NativeAudioBridge_nativeSafetyLimitStereo(
     jint frameCount
 ) {
     if (!interleavedStereo || frameCount <= 0) return;
-    jfloat* ptr = static_cast<jfloat*>(env->GetPrimitiveArrayCritical(interleavedStereo, nullptr));
-    if (!ptr) return;
-    const int samples = frameCount * 2;
-    for (int i = 0; i < samples; ++i) {
-        ptr[i] = kobir::softClipSafety(ptr[i]);
+    jint offsetFloats = 0;
+    jint remaining = frameCount;
+    while (remaining > 0) {
+        const jint chunkFrames = std::min(remaining, kMaxScratchFrames);
+        const jint chunkFloats = chunkFrames * 2;
+        env->GetFloatArrayRegion(interleavedStereo, offsetFloats, chunkFloats, tInterleaved);
+        for (jint i = 0; i < chunkFloats; ++i) {
+            tInterleaved[i] = kobir::softClipSafety(tInterleaved[i]);
+        }
+        env->SetFloatArrayRegion(interleavedStereo, offsetFloats, chunkFloats, tInterleaved);
+        offsetFloats += chunkFloats;
+        remaining -= chunkFrames;
     }
-    env->ReleasePrimitiveArrayCritical(interleavedStereo, ptr, 0);
 }
 
 } // extern "C"

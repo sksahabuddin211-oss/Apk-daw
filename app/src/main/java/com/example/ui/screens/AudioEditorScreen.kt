@@ -147,10 +147,7 @@ fun AudioEditorScreen(
     val saveRevision by daw.saveRevision.collectAsStateWithLifecycle()
 
     val isPlaying by daw.engine.isPlaying.collectAsStateWithLifecycle()
-    val positionMs by daw.engine.positionMs.collectAsStateWithLifecycle()
     val totalDurationMs by daw.engine.totalDurationMs.collectAsStateWithLifecycle()
-    val meters by daw.engine.meters.collectAsStateWithLifecycle()
-    val nativeStatus by daw.engine.nativeStatus.collectAsStateWithLifecycle()
 
     var menuTrackId by remember { mutableStateOf<Int?>(null) }
     var showBpmDialog by remember { mutableStateOf(false) }
@@ -370,7 +367,7 @@ fun AudioEditorScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             // 1. Brushed-Silver Top Transport Console
             AemTopTransportBar(
-                positionMs = positionMs,
+                positionMsFlow = daw.engine.positionMs,
                 bpm = bpm,
                 isPlaying = isPlaying,
                 isRecording = isRecording,
@@ -432,9 +429,9 @@ fun AudioEditorScreen(
                 tracks = tracks,
                 selectedTrackId = selectedTrackId,
                 selectedClipId = selectedClipId,
-                meters = meters,
+                metersFlow = daw.engine.meters,
                 totalDurationMs = totalDurationMs,
-                positionMs = positionMs,
+                positionMsFlow = daw.engine.positionMs,
                 bpm = bpm,
                 loopEnabled = loopEnabled,
                 loopStartMs = loopStartMs,
@@ -534,7 +531,7 @@ fun AudioEditorScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(end = 4.dp)
                         )
-                        QuickStripKey("SPLIT", Color(0xFF0A6ED1), Color.White) { daw.splitSelectedOrAtTime(positionMs) }
+                        QuickStripKey("SPLIT", Color(0xFF0A6ED1), Color.White) { daw.splitSelectedOrAtTime(daw.engine.positionMs.value) }
                         QuickStripKey("CUT", Color(0xFFE5A414), Color(0xFF11151B)) { daw.cutSelectedClip() }
                         QuickStripKey("DUP", Color(0xFFE2E6EC), Color(0xFF14181F)) { daw.duplicateSelectedClip() }
                         QuickStripKey("A-TRIM", Color(0xFF0284C7), Color.White) { daw.trimSilenceSelectedClip() }
@@ -557,7 +554,7 @@ fun AudioEditorScreen(
                     buses = buses,
                     masterGainDb = masterGainDb,
                     masterFx = masterFx,
-                    meters = meters,
+                    metersFlow = daw.engine.meters,
                     onTrackGain = { id, db -> daw.updateTrack(id) { it.copy(gainDb = db) } },
                     onTrackPan = { id, p -> daw.updateTrack(id) { it.copy(pan = p) } },
                     onRevSend = { id, v -> daw.updateTrack(id) { it.copy(reverbSend = v) } },
@@ -587,8 +584,7 @@ fun AudioEditorScreen(
                     },
                     onMasterGain = { db -> daw.setMasterGainDb(db) },
                     onClose = { daw.setBottomPanel(DawBottomPanel.NONE) },
-                    nativeBadge = nativeStatus.badgeLabel,
-                    nativeXruns = nativeStatus.xrunCount
+                    nativeStatusFlow = daw.engine.nativeStatus
                 )
             }
 
@@ -646,7 +642,7 @@ fun AudioEditorScreen(
                     selectedClip = selectedClip,
                     hasClipboard = clipboard != null,
                     hasTracks = tracks.isNotEmpty(),
-                    onSplit = { daw.splitSelectedOrAtTime(positionMs) },
+                    onSplit = { daw.splitSelectedOrAtTime(daw.engine.positionMs.value) },
                     onCopy = { daw.copySelectedClip() },
                     onPaste = { daw.pasteClipAtPlayhead() },
                     onDuplicate = { daw.duplicateSelectedClip() },
@@ -699,7 +695,7 @@ fun AudioEditorScreen(
                 plugin = activeFsPlugin,
                 canPrevNext = filledIndices.size > 1,
                 isPlaying = isPlaying,
-                positionMs = positionMs,
+                positionMsFlow = daw.engine.positionMs,
                 onBack = { fullscreenPluginId = null },
                 onPrev = {
                     val idx = activeFsSlotIdx ?: return@DawFullscreenPluginOverlay
@@ -745,7 +741,7 @@ fun AudioEditorScreen(
                 auxType = if (isVerb) DawPluginType.KOBIR_VINTAGE_VERB else DawPluginType.KOBIR_H_DELAY,
                 canPrevNext = false,
                 isPlaying = isPlaying,
-                positionMs = positionMs,
+                positionMsFlow = daw.engine.positionMs,
                 onBack = { auxFullscreen = AuxFullscreen.NONE },
                 onPrev = {},
                 onNext = {},

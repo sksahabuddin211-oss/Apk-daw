@@ -41,10 +41,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.audio.DawFxPlugin
 import com.example.audio.DawPluginType
 import com.example.audio.KobirV2Store
 import com.example.ui.theme.MonoFontFamily
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Zero-scroll full-screen plugin editor overlay displayed over the mounted DAW timeline.
@@ -59,7 +62,8 @@ fun DawFullscreenPluginOverlay(
     auxType: DawPluginType? = null,
     canPrevNext: Boolean,
     isPlaying: Boolean,
-    positionMs: Long,
+    positionMs: Long = 0L,
+    positionMsFlow: StateFlow<Long>? = null,
     onBack: () -> Unit,
     onPrev: () -> Unit,
     onNext: () -> Unit,
@@ -149,18 +153,7 @@ fun DawFullscreenPluginOverlay(
             )
             OverlayIconBtn(Icons.Rounded.Stop, "Stop", Color(0xFFFFC107), onStop)
 
-            Text(
-                text = formatAemClock(positionMs),
-                fontFamily = MonoFontFamily,
-                fontSize = 9.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFF4DD2FF),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color(0xFF0E1218))
-                    .border(0.9.dp, Color(0xFF4B5563), RoundedCornerShape(4.dp))
-                    .padding(horizontal = 7.dp, vertical = 3.dp)
-            )
+            OverlayClockText(positionMs = positionMs, positionMsFlow = positionMsFlow)
         }
 
         // Full-screen plugin face body (zero scroll)
@@ -198,6 +191,28 @@ private fun OverlayIconBtn(icon: ImageVector, desc: String, tint: Color, onClick
     ) {
         Icon(icon, desc, tint = tint, modifier = Modifier.size(15.dp))
     }
+}
+
+@Composable
+private fun OverlayClockText(positionMs: Long, positionMsFlow: StateFlow<Long>?) {
+    val livePos = if (positionMsFlow != null) {
+        val v by positionMsFlow.collectAsStateWithLifecycle()
+        v
+    } else {
+        positionMs
+    }
+    Text(
+        text = formatAemClock(livePos),
+        fontFamily = MonoFontFamily,
+        fontSize = 9.5.sp,
+        fontWeight = FontWeight.Bold,
+        color = Color(0xFF4DD2FF),
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(Color(0xFF0E1218))
+            .border(0.9.dp, Color(0xFF4B5563), RoundedCornerShape(4.dp))
+            .padding(horizontal = 7.dp, vertical = 3.dp)
+    )
 }
 
 @Composable

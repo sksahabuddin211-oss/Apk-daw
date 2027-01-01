@@ -45,7 +45,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.ScrollState
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -55,6 +57,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -62,6 +65,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
 import com.example.audio.DawClip
 import com.example.audio.DawMeterSnapshot
 import com.example.audio.DawToolMode
@@ -99,9 +104,11 @@ fun MultitrackTimelineCanvas(
     tracks: List<DawTrack>,
     selectedTrackId: Int?,
     selectedClipId: Int?,
-    meters: DawMeterSnapshot,
+    meters: DawMeterSnapshot = DawMeterSnapshot(),
+    metersFlow: StateFlow<DawMeterSnapshot>? = null,
     totalDurationMs: Long,
-    positionMs: Long,
+    positionMs: Long = 0L,
+    positionMsFlow: StateFlow<Long>? = null,
     bpm: Float,
     loopEnabled: Boolean,
     loopStartMs: Long,
@@ -147,13 +154,15 @@ fun MultitrackTimelineCanvas(
     val timelineWidthDp = with(density) { timelineWidthPx.toDp() }
     val pxPerMsDp = with(density) { pxPerMs.toDp() }
 
-    // Smooth auto-follow playhead while playing
-    LaunchedEffect(positionMs, isPlaying, zoomPxPerSec) {
-        if (isPlaying) {
-            val targetX = (positionMs * pxPerMs - 220f).coerceIn(0f, max(0f, timelineWidthPx - 300f))
-            hScroll.scrollTo(targetX.toInt())
+    val rulerPaint = remember(density) {
+        android.graphics.Paint().apply {
+            color = android.graphics.Color.rgb(205, 212, 222)
+            textSize = with(density) { 8.sp.toPx() }
+            isAntiAlias = true
+            typeface = android.graphics.Typeface.MONOSPACE
         }
     }
+    var viewportWidthPx by remember { mutableStateOf(0) }
 
     if (tracks.isEmpty()) {
         Column(
@@ -236,6 +245,7 @@ fun MultitrackTimelineCanvas(
                         track = t,
                         selected = t.id == selectedTrackId,
                         vuDb = meters.trackVuDb[t.id] ?: -60f,
+                        metersFlow = metersFlow,
                         onSelect = { onSelectTrack(t.id) },
                         onMute = { onToggleMute(t.id) },
                         onSolo = { onToggleSolo(t.id) },
@@ -277,6 +287,7 @@ fun MultitrackTimelineCanvas(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
+                .onSizeChanged { viewportWidthPx = it.width }
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
@@ -329,12 +340,6 @@ fun MultitrackTimelineCanvas(
                         size = Size(max(6f, leX - lsX), 6.dp.toPx())
                     )
 
-                    val paint = android.graphics.Paint().apply {
-                        color = android.graphics.Color.rgb(205, 212, 222)
-                        textSize = 8.sp.toPx()
-                        isAntiAlias = true
-                        typeface = android.graphics.Typeface.MONOSPACE
-                    }
                     val beatMs = 60000f / bpm.coerceIn(50f, 220f)
                     val barMs = beatMs * 4f
                     var tMs = 0f
@@ -342,7 +347,7 @@ fun MultitrackTimelineCanvas(
                     while (tMs <= totalDurationMs) {
                         val x = tMs * pxPerMs
                         drawLine(Color(0xFF6B707C), Offset(x, 7.dp.toPx()), Offset(x, h), strokeWidth = 1.2f)
-                        drawContext.canvas.nativeCanvas.drawText("$barNum", x + 3f, h - 3.dp.toPx(), paint)
+                        drawContext.canvas.nativeCanvas.drawText("$barNum", x + 3f, h - 3.dp.toPx(), rulerPaint)
                         // Sub-beat lines
                         if (pxPerSec >= 40f) {
                             for (b in 1..3) {
@@ -372,7 +377,7 @@ fun MultitrackTimelineCanvas(
                                 selectedTrack = t.id == selectedTrackId,
                                 selectedClipId = selectedClipId,
                                 pxPerMs = pxPerMs,
-                                scrollXPx = hScroll.value,
+                                hScroll = hScroll,
                                 bpm = bpm,
                                 totalDurationMs = totalDurationMs,
                                 toolMode = toolMode,
@@ -396,25 +401,71 @@ fun MultitrackTimelineCanvas(
                 }
             }
 
-            // Full-Height Crisp Playhead Line slicing across ruler + all tracks!
-            val playheadX = (positionMs * pxPerMs).roundToInt()
-            Box(
-                modifier = Modifier
-                    .offset { IntOffset(playheadX, 0) }
-                    .width(2.dp)
-                    .fillMaxHeight()
-                    .background(Color.White)
-            )
-            // Triangle scrub cap
-            Box(
-                modifier = Modifier
-                    .offset { IntOffset((playheadX - with(density) { 4.dp.toPx() }).roundToInt(), with(density) { 6.dp.toPx() }.roundToInt()) }
-                    .size(9.dp)
-                    .clip(RoundedCornerShape(bottomStart = 5.dp, bottomEnd = 5.dp))
-                    .background(Color.White)
+            // Leaf-isolated Playhead overlay (zero recomposition of lanes/clips during playback!)
+            PlayheadOverlay(
+                positionMs = positionMs,
+                positionMsFlow = positionMsFlow,
+                pxPerMs = pxPerMs,
+                isPlaying = isPlaying,
+                timelineWidthPx = timelineWidthPx,
+                viewportWidthPx = viewportWidthPx,
+                hScroll = hScroll
             )
         }
     }
+}
+
+@Composable
+private fun PlayheadOverlay(
+    positionMs: Long,
+    positionMsFlow: StateFlow<Long>?,
+    pxPerMs: Float,
+    isPlaying: Boolean,
+    timelineWidthPx: Float,
+    viewportWidthPx: Int,
+    hScroll: ScrollState
+) {
+    val livePos = if (positionMsFlow != null) {
+        val v by positionMsFlow.collectAsStateWithLifecycle()
+        v
+    } else {
+        positionMs
+    }
+    val density = LocalDensity.current
+    val capOffsetPx = remember(density) { with(density) { 4.dp.toPx() }.roundToInt() }
+    val capTopPx = remember(density) { with(density) { 6.dp.toPx() }.roundToInt() }
+    val playheadX = (livePos * pxPerMs).roundToInt()
+
+    // Gentle page-turn auto-scroll only when playhead reaches 82% of viewport width (zero frame jitter!)
+    LaunchedEffect(livePos, isPlaying, pxPerMs, viewportWidthPx) {
+        if (isPlaying && viewportWidthPx > 100) {
+            val viewLeft = hScroll.value
+            val viewRight = viewLeft + viewportWidthPx
+            val triggerRight = viewLeft + (viewportWidthPx * 0.82f).toInt()
+            if (playheadX > triggerRight || playheadX < viewLeft) {
+                val target = (playheadX - (viewportWidthPx * 0.15f).toInt())
+                    .coerceIn(0, max(0, (timelineWidthPx - viewportWidthPx).toInt()))
+                if (playheadX > viewRight || playheadX < viewLeft || target != viewLeft) {
+                    hScroll.scrollTo(target)
+                }
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .offset { IntOffset(playheadX, 0) }
+            .width(2.dp)
+            .fillMaxHeight()
+            .background(Color.White)
+    )
+    Box(
+        modifier = Modifier
+            .offset { IntOffset(playheadX - capOffsetPx, capTopPx) }
+            .size(9.dp)
+            .clip(RoundedCornerShape(bottomStart = 5.dp, bottomEnd = 5.dp))
+            .background(Color.White)
+    )
 }
 
 @Composable
@@ -450,6 +501,7 @@ private fun TrackHeaderStrip(
     track: DawTrack,
     selected: Boolean,
     vuDb: Float,
+    metersFlow: StateFlow<DawMeterSnapshot>?,
     onSelect: () -> Unit,
     onMute: () -> Unit,
     onSolo: () -> Unit,
@@ -458,7 +510,6 @@ private fun TrackHeaderStrip(
     onMenu: () -> Unit
 ) {
     val accent = regionColor(track.colorIndex)
-    val vuNorm = ((vuDb + 48f) / 48f).coerceIn(0f, 1f)
     val fxCount = track.activePluginCount
 
     Row(
@@ -549,23 +600,44 @@ private fun TrackHeaderStrip(
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFF1F2630)
                 )
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(2.5.dp))
-                        .background(Color(0xFF1D2229))
-                        .border(0.5.dp, Color(0xFF4B5563), RoundedCornerShape(2.5.dp))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(vuNorm)
-                            .background(if (vuDb > -1f) Color(0xFFE53935) else Color(0xFF0A74DA))
-                    )
-                }
+                TrackHeaderVuBar(
+                    trackId = track.id,
+                    fallbackVuDb = vuDb,
+                    metersFlow = metersFlow,
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun TrackHeaderVuBar(
+    trackId: Int,
+    fallbackVuDb: Float,
+    metersFlow: StateFlow<DawMeterSnapshot>?,
+    modifier: Modifier = Modifier
+) {
+    val vuDb = if (metersFlow != null) {
+        val v by metersFlow.collectAsStateWithLifecycle()
+        v.trackVuDb[trackId] ?: -60f
+    } else {
+        fallbackVuDb
+    }
+    val vuNorm = ((vuDb + 48f) / 48f).coerceIn(0f, 1f)
+    Box(
+        modifier = modifier
+            .height(5.dp)
+            .clip(RoundedCornerShape(2.5.dp))
+            .background(Color(0xFF1D2229))
+            .border(0.5.dp, Color(0xFF4B5563), RoundedCornerShape(2.5.dp))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .fillMaxWidth(vuNorm)
+                .background(if (vuDb > -1f) Color(0xFFE53935) else Color(0xFF0A74DA))
+        )
     }
 }
 
@@ -602,7 +674,7 @@ private fun TrackLaneView(
     selectedTrack: Boolean,
     selectedClipId: Int?,
     pxPerMs: Float,
-    scrollXPx: Int,
+    hScroll: ScrollState,
     bpm: Float,
     totalDurationMs: Long,
     toolMode: DawToolMode,
@@ -663,7 +735,7 @@ private fun TrackLaneView(
                 clip = clip,
                 selected = clip.id == selectedClipId,
                 pxPerMs = pxPerMs,
-                scrollXPx = scrollXPx,
+                hScroll = hScroll,
                 toolMode = toolMode,
                 onSelect = { onSelectClip(clip.id) },
                 onMove = { dMs, commit -> onMoveClip(clip.id, dMs, commit) },
@@ -709,7 +781,7 @@ private fun DraggableDawClipView(
     clip: DawClip,
     selected: Boolean,
     pxPerMs: Float,
-    scrollXPx: Int,
+    hScroll: ScrollState,
     toolMode: DawToolMode,
     onSelect: () -> Unit,
     onMove: (deltaMs: Long, finalCommit: Boolean) -> Unit,
@@ -725,17 +797,16 @@ private fun DraggableDawClipView(
     val density = LocalDensity.current
     val baseColor = regionColor(clip.colorIndex)
     val startXPx = (clip.startMs * pxPerMs).roundToInt()
-    val widthPx = max(with(density) { 26.dp.toPx() }, clip.activeDurationMs * pxPerMs)
+    val minWidthPx = remember(density) { with(density) { 26.dp.toPx() } }
+    val widthPx = max(minWidthPx, clip.activeDurationMs * pxPerMs)
     val widthDp = with(density) { widthPx.toDp() }
+    val maxStickyPx = remember(widthPx, density) { max(0, (widthPx - with(density) { 80.dp.toPx() }).toInt()) }
     val currentPxPerMs by rememberUpdatedState(pxPerMs)
     val currentOnMove by rememberUpdatedState(onMove)
     val currentOnTrimL by rememberUpdatedState(onTrimLeft)
     val currentOnTrimR by rememberUpdatedState(onTrimRight)
     var contextMenuOpen by remember { mutableStateOf(false) }
     var lastTapLocalMs by remember { mutableStateOf(0L) }
-
-    // Keep clip name stuck cleanly near the visible left edge when scrolled far into a long clip!
-    val stickyPadPx = (scrollXPx - startXPx).coerceIn(0, max(0, (widthPx - with(density) { 80.dp.toPx() }).toInt()))
 
     Box(
         modifier = Modifier
@@ -812,100 +883,107 @@ private fun DraggableDawClipView(
                     color = Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.offset { IntOffset(stickyPadPx, 0) }
+                    modifier = Modifier.offset {
+                        // Read scroll state in layout phase only — zero clip recomposition while scrolling!
+                        val pad = (hScroll.value - startXPx).coerceIn(0, maxStickyPx)
+                        IntOffset(pad, 0)
+                    }
                 )
             }
 
-            // PC-Level Smooth Continuous Anti-Aliased Waveform (Peak Envelope + Inner RMS Core)
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                val cy = h / 2f
-                val totalDur = clip.wav.durationMs.coerceAtLeast(1L).toFloat()
-                val startFrac = (clip.trimInMs / totalDur).coerceIn(0f, 1f)
-                val endFrac = (clip.trimOutMs / totalDur).coerceIn(startFrac, 1f)
-                val pCount = clip.peaks.size
+            // GPU-Cached Anti-Aliased Waveform (zero per-frame Path or FloatArray allocations!)
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val w = size.width
+                        val h = size.height
+                        val cy = h / 2f
+                        val totalDur = clip.wav.durationMs.coerceAtLeast(1L).toFloat()
+                        val startFrac = (clip.trimInMs / totalDur).coerceIn(0f, 1f)
+                        val endFrac = (clip.trimOutMs / totalDur).coerceIn(startFrac, 1f)
+                        val pCount = clip.peaks.size
 
-                // Crisp Logic Pro zero-crossing center hairline
-                drawLine(
-                    color = Color.White.copy(alpha = 0.22f),
-                    start = Offset(0f, cy),
-                    end = Offset(w, cy),
-                    strokeWidth = 0.9f
-                )
+                        var outerPath: Path? = null
+                        var rmsPath: Path? = null
+                        var topLine: Path? = null
+                        var botLine: Path? = null
+                        if (pCount > 0 && w > 2f) {
+                            val i0 = (startFrac * pCount).toInt().coerceIn(0, pCount - 1)
+                            val i1 = (endFrac * pCount).toInt().coerceIn(i0 + 1, pCount)
+                            val sliceCount = max(1, i1 - i0)
+                            val pts = (w / 2.5f).toInt().coerceIn(24, 420)
+                            val step = w / (pts - 1)
 
-                if (pCount > 0 && w > 2f) {
-                    val i0 = (startFrac * pCount).toInt().coerceIn(0, pCount - 1)
-                    val i1 = (endFrac * pCount).toInt().coerceIn(i0 + 1, pCount)
-                    val sliceCount = max(1, i1 - i0)
-                    val pts = (w / 2.0f).toInt().coerceIn(24, 520)
-                    val step = w / (pts - 1)
-
-                    val rawAmp = FloatArray(pts)
-                    for (b in 0 until pts) {
-                        val sIdx = i0 + (b.toLong() * sliceCount / pts).toInt()
-                        val eIdx = (i0 + ((b + 1).toLong() * sliceCount / pts).toInt()).coerceIn(sIdx + 1, i1)
-                        var pk = 0f
-                        for (k in sIdx until eIdx) {
-                            val v = clip.peaks[k]
-                            if (v > pk) pk = v
+                            val rawAmp = FloatArray(pts)
+                            for (b in 0 until pts) {
+                                val sIdx = i0 + (b.toLong() * sliceCount / pts).toInt()
+                                val eIdx = (i0 + ((b + 1).toLong() * sliceCount / pts).toInt()).coerceIn(sIdx + 1, i1)
+                                var pk = 0f
+                                for (k in sIdx until eIdx) {
+                                    val v = clip.peaks[k]
+                                    if (v > pk) pk = v
+                                }
+                                rawAmp[b] = pk
+                            }
+                            val smoothAmp = FloatArray(pts)
+                            for (b in 0 until pts) {
+                                val p = rawAmp[(b - 1).coerceAtLeast(0)]
+                                val c = rawAmp[b]
+                                val nx = rawAmp[(b + 1).coerceAtMost(pts - 1)]
+                                smoothAmp[b] = max(0.8f, (p * 0.22f + c * 0.56f + nx * 0.22f) * h * 0.45f)
+                            }
+                            outerPath = Path().apply {
+                                moveTo(0f, cy - smoothAmp[0])
+                                for (b in 1 until pts) lineTo(b * step, cy - smoothAmp[b])
+                                for (b in pts - 1 downTo 0) lineTo(b * step, cy + smoothAmp[b])
+                                close()
+                            }
+                            rmsPath = Path().apply {
+                                moveTo(0f, cy - smoothAmp[0] * 0.55f)
+                                for (b in 1 until pts) lineTo(b * step, cy - smoothAmp[b] * 0.55f)
+                                for (b in pts - 1 downTo 0) lineTo(b * step, cy + smoothAmp[b] * 0.55f)
+                                close()
+                            }
+                            topLine = Path().apply {
+                                moveTo(0f, cy - smoothAmp[0])
+                                for (b in 1 until pts) lineTo(b * step, cy - smoothAmp[b])
+                            }
+                            botLine = Path().apply {
+                                moveTo(0f, cy + smoothAmp[0])
+                                for (b in 1 until pts) lineTo(b * step, cy + smoothAmp[b])
+                            }
                         }
-                        rawAmp[b] = pk
-                    }
-                    // Gentle 3-tap smoothing kernel eliminates jagged stair-steps for buttery Logic Pro wave curves
-                    val smoothAmp = FloatArray(pts)
-                    for (b in 0 until pts) {
-                        val p = rawAmp[(b - 1).coerceAtLeast(0)]
-                        val c = rawAmp[b]
-                        val nx = rawAmp[(b + 1).coerceAtMost(pts - 1)]
-                        val valS = (p * 0.22f + c * 0.56f + nx * 0.22f)
-                        smoothAmp[b] = max(0.8f, valS * h * 0.45f)
-                    }
 
-                    val outerPath = Path().apply {
-                        moveTo(0f, cy - smoothAmp[0])
-                        for (b in 1 until pts) lineTo(b * step, cy - smoothAmp[b])
-                        for (b in pts - 1 downTo 0) lineTo(b * step, cy + smoothAmp[b])
-                        close()
-                    }
-                    val rmsPath = Path().apply {
-                        moveTo(0f, cy - smoothAmp[0] * 0.55f)
-                        for (b in 1 until pts) lineTo(b * step, cy - smoothAmp[b] * 0.55f)
-                        for (b in pts - 1 downTo 0) lineTo(b * step, cy + smoothAmp[b] * 0.55f)
-                        close()
-                    }
+                        val fadeInX = if (clip.fadeInMs > 0f) (clip.fadeInMs * pxPerMs).coerceAtMost(w * 0.48f) else 0f
+                        val fadeInPath = if (fadeInX > 0f) Path().apply { moveTo(0f, 0f); lineTo(fadeInX, 0f); lineTo(0f, h); close() } else null
+                        val fadeOutX = if (clip.fadeOutMs > 0f) (clip.fadeOutMs * pxPerMs).coerceAtMost(w * 0.48f) else 0f
+                        val fadeOutPath = if (fadeOutX > 0f) Path().apply { moveTo(w, 0f); lineTo(w - fadeOutX, 0f); lineTo(w, h); close() } else null
 
-                    val waveAlpha = if (clip.muted) 0.28f else 0.85f
-                    val coreAlpha = if (clip.muted) 0.36f else 1.0f
-                    drawPath(outerPath, color = Color.White.copy(alpha = waveAlpha))
-                    drawPath(rmsPath, color = Color.White.copy(alpha = coreAlpha))
+                        val centerLineColor = Color.White.copy(alpha = 0.22f)
+                        val waveColor = Color.White.copy(alpha = if (clip.muted) 0.28f else 0.85f)
+                        val coreColor = Color.White.copy(alpha = if (clip.muted) 0.36f else 1.0f)
+                        val edgeColor = Color.White.copy(alpha = if (clip.muted) 0.32f else 0.96f)
+                        val fadeShade = Color.Black.copy(alpha = 0.42f)
+                        val edgeStroke = Stroke(width = 1.0f, cap = StrokeCap.Round)
 
-                    // Crisp anti-aliased top/bottom envelope contour stroke
-                    val topLine = Path().apply {
-                        moveTo(0f, cy - smoothAmp[0])
-                        for (b in 1 until pts) lineTo(b * step, cy - smoothAmp[b])
+                        onDrawBehind {
+                            drawLine(color = centerLineColor, start = Offset(0f, cy), end = Offset(w, cy), strokeWidth = 0.9f)
+                            outerPath?.let { drawPath(it, color = waveColor) }
+                            rmsPath?.let { drawPath(it, color = coreColor) }
+                            topLine?.let { drawPath(it, color = edgeColor, style = edgeStroke) }
+                            botLine?.let { drawPath(it, color = edgeColor, style = edgeStroke) }
+                            fadeInPath?.let {
+                                drawPath(it, fadeShade)
+                                drawLine(Color.White, Offset(0f, h), Offset(fadeInX, 0f), 1.4f)
+                            }
+                            fadeOutPath?.let {
+                                drawPath(it, fadeShade)
+                                drawLine(Color.White, Offset(w - fadeOutX, 0f), Offset(w, h), 1.4f)
+                            }
+                        }
                     }
-                    val botLine = Path().apply {
-                        moveTo(0f, cy + smoothAmp[0])
-                        for (b in 1 until pts) lineTo(b * step, cy + smoothAmp[b])
-                    }
-                    val edgeColor = Color.White.copy(alpha = if (clip.muted) 0.32f else 0.96f)
-                    drawPath(topLine, color = edgeColor, style = Stroke(width = 1.0f, cap = StrokeCap.Round))
-                    drawPath(botLine, color = edgeColor, style = Stroke(width = 1.0f, cap = StrokeCap.Round))
-                }
-                if (clip.fadeInMs > 0f) {
-                    val fx = (clip.fadeInMs * currentPxPerMs).coerceAtMost(w * 0.48f)
-                    val p = Path().apply { moveTo(0f, 0f); lineTo(fx, 0f); lineTo(0f, h); close() }
-                    drawPath(p, Color.Black.copy(alpha = 0.42f))
-                    drawLine(Color.White, Offset(0f, h), Offset(fx, 0f), 1.4f)
-                }
-                if (clip.fadeOutMs > 0f) {
-                    val fx = (clip.fadeOutMs * currentPxPerMs).coerceAtMost(w * 0.48f)
-                    val p = Path().apply { moveTo(w, 0f); lineTo(w - fx, 0f); lineTo(w, h); close() }
-                    drawPath(p, Color.Black.copy(alpha = 0.42f))
-                    drawLine(Color.White, Offset(w - fx, 0f), Offset(w, h), 1.4f)
-                }
-            }
+            )
         }
 
         // Direct Finger Edge-Trim Handles (wide 24dp grab target around crisp 8dp amber bar!)

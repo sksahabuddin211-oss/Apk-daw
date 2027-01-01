@@ -171,8 +171,9 @@ bool KobirAAudioEngine::start(int32_t sampleRate, int32_t latencyMode) {
     if (!loadAAudioSymbols()) return false;
     auto* s = static_cast<AAudioSyms*>(mSyms);
 
-    const bool wantLowLatency = (latencyMode == static_cast<int32_t>(LatencyMode::ZERO_LIVE) ||
-                                 latencyMode == static_cast<int32_t>(LatencyMode::ULTRA_LOW));
+    const bool wantExclusive = (latencyMode == static_cast<int32_t>(LatencyMode::ZERO_LIVE) ||
+                                latencyMode == static_cast<int32_t>(LatencyMode::ULTRA_LOW));
+    const bool wantLowLatency = (latencyMode != static_cast<int32_t>(LatencyMode::SAFE));
 
     AAudioStreamBuilder* builder = nullptr;
     if (s->createStreamBuilder(&builder) != kAAudioOk || !builder) return false;
@@ -181,7 +182,7 @@ bool KobirAAudioEngine::start(int32_t sampleRate, int32_t latencyMode) {
     s->builderSetSampleRate(builder, sampleRate > 0 ? sampleRate : 48000);
     s->builderSetChannelCount(builder, 2);
     s->builderSetFormat(builder, kFormatPcmFloat);
-    s->builderSetSharingMode(builder, wantLowLatency ? kSharingExclusive : kSharingShared);
+    s->builderSetSharingMode(builder, wantExclusive ? kSharingExclusive : kSharingShared);
     s->builderSetPerformanceMode(builder, wantLowLatency ? kPerfLowLatency : kPerfNone);
     if (s->builderSetUsage) s->builderSetUsage(builder, kUsageMedia);
     if (s->builderSetContentType) s->builderSetContentType(builder, kContentMusic);
@@ -213,14 +214,14 @@ bool KobirAAudioEngine::start(int32_t sampleRate, int32_t latencyMode) {
     const int32_t burst = std::max(64, s->streamGetFramesPerBurst(stream));
     const int32_t capacity = s->streamGetBufferCapacityInFrames(stream);
 
-    // Tune burst multiplier cleanly to eliminate glitches while keeping latency tight
+    // Tune burst multiplier cleanly to cut HAL latency while staying glitch-free
     const int32_t burstMult = [&]() {
         switch (static_cast<LatencyMode>(latencyMode)) {
             case LatencyMode::ZERO_LIVE: return 2;
-            case LatencyMode::ULTRA_LOW: return 3;
-            case LatencyMode::BALANCED:  return 4;
+            case LatencyMode::ULTRA_LOW: return 2;
+            case LatencyMode::BALANCED:  return 3;
             case LatencyMode::SAFE:
-            default:                     return 6;
+            default:                     return 4;
         }
     }();
     const int32_t targetBuf = std::clamp(burst * burstMult, burst * 2, std::max(burst * 2, capacity));
@@ -327,8 +328,8 @@ int32_t KobirAAudioEngine::onAudioData(void* audioData, int32_t numFrames) noexc
         float holdL = (readFrames > 0u) ? out[(readFrames - 1u) * 2u] : mLastOutL;
         float holdR = (readFrames > 0u) ? out[(readFrames - 1u) * 2u + 1u] : mLastOutR;
         for (uint32_t i = readFrames; i < req; ++i) {
-            holdL *= 0.90f;
-            holdR *= 0.90f;
+            holdL *= 0.96f;
+            holdR *= 0.96f;
             out[i * 2u] = holdL;
             out[i * 2u + 1u] = holdR;
         }
